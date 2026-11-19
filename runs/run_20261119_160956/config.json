@@ -1,0 +1,27 @@
+{
+  "timestamp": "20261119_160956",
+  "seed": 42,
+  "datasetFraction": 0.000125,
+  "useSde": true,
+  "temperature": 1.0,
+  "batchSize": 4,
+  "numEpochs": 1000,
+  "lr": 0.001,
+  "weightDecay": 0.0001,
+  "pace": 1000,
+  "patience": 15,
+  "evalPlSamples": 20,
+  "windowSize": 3,
+  "hiddenDim": 1024,
+  "numGruLayers": 3,
+  "numProps": 6,
+  "contextDim": 1024,
+  "contextLayers": 2,
+  "odeHiddenDim": 1024,
+  "odeLayers": 3,
+  "splits": {
+    "train": 1,
+    "val": 1,
+    "test": 1
+  }
+}

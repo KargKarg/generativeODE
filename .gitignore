@@ -1,0 +1,29 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyTorch checkpoints and model weights (>100MB rejected by GitHub)
+*.pt
+*.pth
+*.bin
+runs/**/*.pt
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+
+# LaTeX compilation artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+texput.log
+
+# Virtual environments & local configs
+.venv/
+env/
+venv/
+.gemini/
