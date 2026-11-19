@@ -43,14 +43,14 @@ PROP_DIM: int = 6
 CONTEXT_DIM: int = 1024        # Dimension de l'embedding de contexte continu
 CONTEXT_LAYERS: int = 2       # Couches du MLP d'embedding de contexte
 ODE_HIDDEN_DIM: int = 1024     # Largeur du champ de vecteurs neural
-ODE_LAYERS: int = 3           # Couches profondes dans MlpOde / MlpSde
+ODE_LAYERS: int = 3           # Couches profondes du champ de vecteurs MlpOde
 NUM_ODE_STEPS: int = 150
 ODE_METHOD: str = "rk4"
 BIDIRECTIONAL: bool = True
 
-# Moteur dynamique : Neural SDE vs Neural ODE
-USE_SDE: bool = True          # Intégration stochastique Euler-Maruyama (MlpSde)
-TEMPERATURE: float = 1.0      # Amplitude du bruit stochastique
+# Conditionnement et adimensionnalisation du champ de vecteurs
+USE_DYNAMIC_CONTEXT: bool = True   # Contexte c(t) par position, interpolé linéairement
+FIELD_SCALE: float = float(NUM_ODE_STEPS - 1)  # dy/dt vaut (T-1) fois l'écart entre pas consécutifs
 
 # Ratios de découpage
 DATASET_FRACTION: float = 0.000125 # 100% du jeu de données (24 788 séquences)
@@ -59,7 +59,7 @@ VAL_RATIO: float = 1/3
 TEST_RATIO: float = 1/3
 
 def setGlobalSeed(seed: int = SEED_VAL) -> None:
-    """Garantit l'invariance stochastique globale du pipeline d'entraînement.
+    """Garantit la reproductibilité globale des tirages aléatoires du pipeline d'entraînement.
 
     >>> setGlobalSeed(42)
     """
@@ -153,8 +153,9 @@ def plotPredVsTrueDataset(
             maskCpu: torch.Tensor = mask.cpu()
 
             for pIdx in range(numProps):
-                tVals: np.ndarray = targetReal[maskCpu, pIdx].numpy()
-                pVals: np.ndarray = predReal[maskCpu, pIdx].numpy()
+                # Sélection de la propriété puis du masque: l'indexation mixte [mask, pIdx] est invalide
+                tVals: np.ndarray = targetReal[..., pIdx][maskCpu].numpy()
+                pVals: np.ndarray = predReal[..., pIdx][maskCpu].numpy()
                 allTrue[pIdx].extend(tVals.tolist())
                 allPred[pIdx].extend(pVals.tolist())
 
@@ -216,7 +217,7 @@ def plotTrajectorySamplesDataset(
     sampleIndex: int = 0,
     propNames: list[str] | None = None,
 ) -> None:
-    """Affiche les 7 propriétés biophysiques pour une unique protéine avec bande d'incertitude stochastique SDE.
+    """Affiche les propriétés biophysiques prédites et réelles pour une unique protéine.
 
     >>> plotTrajectorySamplesDataset(model, testLoader, "Test", "traj.png", torch.device("cpu"), sampleIndex=0)
     """
@@ -252,12 +253,9 @@ def plotTrajectorySamplesDataset(
     seqLen: int = len(seq)
 
     with torch.no_grad():
-        predY, _ = model(onehot, mask=mask, y0=targetY[:, 0, :], temperature=1.0)
+        predY, _ = model(onehot, mask=mask, y0=targetY[:, 0, :])
         predReal: torch.Tensor = rescaleTrajectory(predY, mask=mask, propNames=props).cpu()
         targetReal: torch.Tensor = rescaleTrajectory(targetY, mask=mask, propNames=props).cpu()
-        sigmasCpu: torch.Tensor | None = getattr(model, "sigmas", None)
-        if sigmasCpu is not None:
-            sigmasCpu = sigmasCpu[0:1].cpu()
 
     fig, axes = plt.subplots(2, 4, figsize=(18, 9))
     xSteps: np.ndarray = np.arange(targetReal.shape[1]) # 0 à 149
@@ -266,16 +264,11 @@ def plotTrajectorySamplesDataset(
 
     for pIdx, prop in enumerate(props):
         ax = axes[pIdx // 4, pIdx % 4]
-        stdScale: float = float(PROPERTY_STATS.get(prop, {}).get("std", 1.0))
         realCurve: np.ndarray = targetReal[0, :, pIdx].numpy()
         predCurve: np.ndarray = predReal[0, :, pIdx].numpy()
 
         ax.plot(xSteps, realCurve, color=colorReal, lw=2.2, label="Vrai (Cible)")
-        ax.plot(xSteps, predCurve, color=colorPred, linestyle="--", lw=1.8, label="Prédit (Drift SDE)")
-
-        if sigmasCpu is not None:
-            sigmaCurve: np.ndarray = sigmasCpu[0, :, pIdx].numpy() * stdScale
-            ax.fill_between(xSteps, predCurve - sigmaCurve, predCurve + sigmaCurve, color=colorPred, alpha=0.18, label=r"Incertitude $\pm \sigma(t)$")
+        ax.plot(xSteps, predCurve, color=colorPred, linestyle="--", lw=1.8, label="Prédit (ODE)")
 
         ax.axvline(seqLen, color="gray", linestyle=":", alpha=0.6, label=f"Fin séquence L={seqLen}")
         ax.axhline(0.0, color="black", linestyle="--", alpha=0.2)
@@ -296,15 +289,15 @@ def plotTrajectorySamplesDataset(
     fig.savefig(outputFilePath, dpi=130, bbox_inches="tight")
     plt.close(fig)
 
-def computeDriftAccuracies(
+def computeReconstructionAccuracies(
     model: nn.Module,
     loader: DataLoader,
     device: torch.device,
     maxSamples: int = 20,
 ) -> list[float]:
-    """Calcule l'accuracy de reconstruction PL (%) en suivant uniquement le drift déterministe (temp=0).
+    """Calcule l'accuracy de reconstruction PL (%) à partir de la trajectoire intégrée par l'ODE.
 
-    >>> accs = computeDriftAccuracies(model, testLoader, torch.device("cpu"), maxSamples=5)
+    >>> accs = computeReconstructionAccuracies(model, testLoader, torch.device("cpu"), maxSamples=5)
     """
     model.eval()
     accuracies: list[float] = []
@@ -317,7 +310,7 @@ def computeDriftAccuracies(
             seqs: list[str] = batch["seq"] # type: ignore
 
             needed: int = min(len(seqs), maxSamples - len(accuracies))
-            predY, _ = model(onehot[:needed], mask=mask[:needed], y0=targetY[:needed, 0, :], temperature=0.0)
+            predY, _ = model(onehot[:needed], mask=mask[:needed], y0=targetY[:needed, 0, :])
             onehotSolved: torch.Tensor = solveSequencePl(
                 predY,
                 mask=mask[:needed],
@@ -337,15 +330,15 @@ def computeDriftAccuracies(
 
     return accuracies
 
-def plotDriftReconstructionAccuracy(
+def plotReconstructionAccuracy(
     accTrain: list[float],
     accVal: list[float],
     accTest: list[float],
     outputFilePath: str,
 ) -> None:
-    """Trace le graphique de précision de reconstruction PL (en %) en suivant uniquement le drift déterministe.
+    """Trace le graphique de précision de reconstruction PL (en %) sur les trois partitions.
 
-    >>> plotDriftReconstructionAccuracy([80.0], [75.0], [78.0], "reconstruction_accuracy_drift.png")
+    >>> plotReconstructionAccuracy([80.0], [75.0], [78.0], "reconstruction_accuracy.png")
     """
     fig, ax = plt.subplots(figsize=(8, 5.5), dpi=140)
     splits: list[str] = ["Train", "Validation", "Test"]
@@ -370,7 +363,7 @@ def plotDriftReconstructionAccuracy(
     maxVal: float = max(means + [10.0])
     ax.set_ylim(0.0, min(100.0, maxVal * 1.25) if maxVal < 80.0 else 105.0)
     ax.set_ylabel("Précision de reconstruction PL (%)", fontsize=11)
-    ax.set_title("Reconstruction de Séquences par Programmation Linéaire\n(Trajectoire Déterministe Drift Seul, temp=0.0)", fontweight="bold", fontsize=12)
+    ax.set_title("Reconstruction de Séquences par Programmation Linéaire\n(Trajectoire intégrée par Neural ODE)", fontweight="bold", fontsize=12)
     ax.grid(axis="y", linestyle=":", alpha=0.6)
     plt.tight_layout()
     fig.savefig(outputFilePath, dpi=140, bbox_inches="tight")
@@ -439,8 +432,6 @@ def runTraining(
     evalPlSamples: int = EVAL_PL_SAMPLES,
     seedVal: int = SEED_VAL,
     maxSeqs: int | None = None,
-    useSde: bool = USE_SDE,
-    temperature: float = TEMPERATURE,
 ) -> str:
     """Orchestre la boucle complète d'entraînement, validation, PL et sauvegarde.
 
@@ -474,8 +465,6 @@ def runTraining(
         "timestamp": timestamp,
         "seed": seedVal,
         "datasetFraction": datasetFraction,
-        "useSde": useSde,
-        "temperature": temperature,
         "batchSize": batchSize,
         "numEpochs": numEpochs,
         "lr": LR,
@@ -491,6 +480,8 @@ def runTraining(
         "contextLayers": CONTEXT_LAYERS,
         "odeHiddenDim": ODE_HIDDEN_DIM,
         "odeLayers": ODE_LAYERS,
+        "useDynamicContext": USE_DYNAMIC_CONTEXT,
+        "fieldScale": FIELD_SCALE,
         "splits": {"train": len(trainSeqs), "val": len(valSeqs), "test": len(testSeqs)},
     }
     saveRunConfig(currentRunDir, runConfig)
@@ -515,8 +506,8 @@ def runTraining(
         odeHiddenDim=ODE_HIDDEN_DIM,
         odeLayers=ODE_LAYERS,
         odeMethod=ODE_METHOD,
-        useSde=useSde,
-        temperature=temperature,
+        useDynamicContext=USE_DYNAMIC_CONTEXT,
+        fieldScale=FIELD_SCALE,
     ).to(DEVICE)
 
     criterion: MaskedMseLoss = MaskedMseLoss()
@@ -553,9 +544,8 @@ def runTraining(
             mask = batch["mask"].to(DEVICE) # type: ignore
             targetY = batch["y"].to(DEVICE) # type: ignore
 
-            # Entraînement avec température nulle pour optimiser le drift de manière stable
-            predY, context = model(onehot, mask=mask, y0=targetY[:, 0, :], temperature=0.0)
-            lossDict = criterion(predY, targetY, mask=mask, sigmas=model.sigmas)
+            predY, context = model(onehot, mask=mask, y0=targetY[:, 0, :])
+            lossDict = criterion(predY, targetY, mask=mask)
             loss: torch.Tensor = lossDict["loss"]
 
             optimizer.zero_grad()
@@ -645,21 +635,21 @@ def runTraining(
     plotTrajectorySamplesDataset(model, testLoader, "Test", os.path.join(plotsDir, "trajectory_samples_test.png"), DEVICE, sampleIndex=2)
     print(f"Trajectoires enregistrées dans {plotsDir}/ : trajectory_samples_train.png, trajectory_samples_val.png, trajectory_samples_test.png")
 
-    # 10. Évaluation et graphique de reconstruction PL en ne suivant que le drift
-    print("Évaluation de la reconstruction PL (Drift Pur, temp=0.0) sur Train, Val et Test...")
-    accTrain: list[float] = computeDriftAccuracies(model, trainLoader, DEVICE, maxSamples=evalPlSamples)
-    accVal: list[float] = computeDriftAccuracies(model, valLoader, DEVICE, maxSamples=evalPlSamples)
-    accTest: list[float] = computeDriftAccuracies(model, testLoader, DEVICE, maxSamples=evalPlSamples)
+    # 10. Évaluation et graphique de reconstruction PL sur les trois partitions
+    print("Évaluation de la reconstruction PL sur Train, Val et Test...")
+    accTrain: list[float] = computeReconstructionAccuracies(model, trainLoader, DEVICE, maxSamples=evalPlSamples)
+    accVal: list[float] = computeReconstructionAccuracies(model, valLoader, DEVICE, maxSamples=evalPlSamples)
+    accTest: list[float] = computeReconstructionAccuracies(model, testLoader, DEVICE, maxSamples=evalPlSamples)
 
-    driftAccPath: str = os.path.join(plotsDir, "reconstruction_accuracy_drift.png")
-    plotDriftReconstructionAccuracy(accTrain, accVal, accTest, driftAccPath)
-    print(f"Graphique d'accuracy drift sauvegardé: {driftAccPath}")
-    print(f"  Drift Acc -> Train: {np.mean(accTrain):.1f}% | Val: {np.mean(accVal):.1f}% | Test: {np.mean(accTest):.1f}%")
+    reconAccPath: str = os.path.join(plotsDir, "reconstruction_accuracy.png")
+    plotReconstructionAccuracy(accTrain, accVal, accTest, reconAccPath)
+    print(f"Graphique d'accuracy sauvegardé: {reconAccPath}")
+    print(f"  Reconstruction -> Train: {np.mean(accTrain):.1f}% | Val: {np.mean(accVal):.1f}% | Test: {np.mean(accTest):.1f}%")
 
-    # Mise à jour du summary.json avec les accuracies du drift
+    # Mise à jour du summary.json avec les accuracies de reconstruction
     with open(summaryPath, "r", encoding="utf-8") as f:
         summaryData: dict[str, object] = json.load(f)
-    summaryData["driftAccuracy"] = {
+    summaryData["reconstructionAccuracy"] = {
         "train": float(np.mean(accTrain)) if accTrain else 0.0,
         "val": float(np.mean(accVal)) if accVal else 0.0,
         "test": float(np.mean(accTest)) if accTest else 0.0,

@@ -179,27 +179,24 @@ class TestModels(unittest.TestCase):
         outBatched.sum().backward() # Rétro-propagation à travers RK4
         assert ode.net[0].weight.grad is not None, "Gradients requis sur le champ de vecteurs" # Flux sur MLP
 
-    def testMlpSde(self) -> None:
-        from genode import MlpSde
-        sde: MlpSde = MlpSde(contextDim=6, propDim=6, hiddenDim=64, numSteps=150)
-        effBatched: torch.Tensor = torch.randn(4, 6, requires_grad=True)
-        y0Batched: torch.Tensor = torch.randn(4, 6, requires_grad=True)
-        traj: torch.Tensor = sde(effBatched, y0Batched)
+    def testMlpOdeDynamicContext(self) -> None:
+        from genode import MlpOde, interpolateContext
+        ode: MlpOde = MlpOde(contextDim=6, propDim=6, hiddenDim=64, numSteps=150, fieldScale=149.0)
+        contextTrack: torch.Tensor = torch.randn(4, 150, 6, requires_grad=True)
+        y0Batched: torch.Tensor = torch.randn(4, 6)
 
-        # 1. Validation des dimensions de trajectoire et attributs mus/sigmas
-        assert traj.shape == (4, 150, 6), "Shape attendue (4, 150, 6) pour MlpSde" # Format (B, 150, D)
-        assert sde.mus is not None and sde.mus.shape == (4, 150, 6), "Attribut self.mus de shape (4, 150, 6) requis" # Shape mus
-        assert sde.sigmas is not None and sde.sigmas.shape == (4, 150, 6), "Attribut self.sigmas de shape (4, 150, 6) requis" # Shape sigmas
-        assert bool((sde.sigmas >= 0.0).all().item()), "La volatilité sigmas doit être strictement positive" # Volatilité positive
+        # 1. Intégration conditionnée par un contexte dynamique c(t)
+        traj: torch.Tensor = ode(contextTrack, y0Batched)
+        assert traj.shape == (4, 150, 6), "Shape attendue (4, 150, 6) pour contexte dynamique" # Format (B, 150, D)
 
-        # 2. Validation format non-batché (6,) et (6,) -> (1, 150, 6)
-        trajSingle: torch.Tensor = sde(torch.randn(6), torch.randn(6))
-        assert trajSingle.shape == (1, 150, 6), "Sortie attendue (1, 150, 6) pour entrée isolée" # Auto-batching (1, 150, D)
+        # 2. L'interpolation renvoie exactement les nœuds de la grille
+        assert torch.allclose(interpolateContext(contextTrack, 0.0), contextTrack[:, 0]), "t=0 doit rendre la première tranche" # Borne basse
+        assert torch.allclose(interpolateContext(contextTrack, 1.0), contextTrack[:, -1]), "t=1 doit rendre la dernière tranche" # Borne haute
 
-        # 3. Rétro-propagation à travers Euler-Maruyama
+        # 3. Rétro-propagation jusqu'aux tranches de contexte
         traj.sum().backward()
-        assert sde.driftNet[0].weight.grad is not None, "Gradients requis sur driftNet" # Gradient dérive
-        assert sde.diffusionNet[0].weight.grad is not None, "Gradients requis sur diffusionNet" # Gradient diffusion
+        assert contextTrack.grad is not None, "Gradients requis sur les tranches de contexte" # Flux vers c(t)
+        assert ode.net[0].weight.grad is not None, "Gradients requis sur le champ de vecteurs" # Flux sur MLP
 
 if __name__ == "__main__":
     unittest.main()

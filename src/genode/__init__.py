@@ -37,10 +37,10 @@ from genode.eda import (
     plotIndividualTrajectories,
     plotWindowPropertyDistributions,
 )
-from genode.models import GruEncoder, PropertyHead, ContextEncoder, ParameterDecoder, FourierTimeEmbedding, MlpOde, MlpSde, GenerativeOdeModel
+from genode.models import GruEncoder, PropertyHead, ContextEncoder, ParameterDecoder, FourierTimeEmbedding, interpolateContext, MlpOde, GenerativeOdeModel
 from genode.loader import ProteinDataset, collateProteinBatch, createProteinDataLoader, denormalizeProperties
 from genode.solver import rescaleTrajectory, solveSequencePl
-from genode.losses import MaskedMseLoss, TrajectoryLoss, MixedEffectsOdeLoss
+from genode.losses import MaskedMseLoss, TrajectoryLoss
 
 __all__: list[str] = [
     "SEED",
@@ -82,8 +82,8 @@ __all__: list[str] = [
     "ContextEncoder",
     "ParameterDecoder",
     "FourierTimeEmbedding",
+    "interpolateContext",
     "MlpOde",
-    "MlpSde",
     "GenerativeOdeModel",
     "ProteinDataset",
     "collateProteinBatch",
@@ -93,5 +93,4 @@ __all__: list[str] = [
     "solveSequencePl",
     "MaskedMseLoss",
     "TrajectoryLoss",
-    "MixedEffectsOdeLoss",
 ]
