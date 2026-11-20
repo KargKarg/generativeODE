@@ -128,8 +128,13 @@ def resumeTraining(
     criterion: MaskedMseLoss = MaskedMseLoss(contextWeight=contextWeight)
     optimizer: torch.optim.AdamW = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weightDecay)
     scheduler: torch.optim.lr_scheduler.CosineAnnealingLR = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=totalEpochs, eta_min=1e-5, last_epoch=savedEpoch
+        optimizer, T_max=totalEpochs, eta_min=1e-5
     )
+    # Avance rapide de la courbe de taux d'apprentissage jusqu'à l'époque sauvegardée
+    for _ in range(savedEpoch):
+        optimizer.step()
+        scheduler.step()
+    optimizer.zero_grad()
 
     patienceCounter: int = 0
     history: dict[str, list[float]] = {
