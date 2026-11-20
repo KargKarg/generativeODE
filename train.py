@@ -21,29 +21,29 @@ DATA_PATH: str = "data/sequences.fasta"
 RUN_DIR: str = "runs"
 SEED_VAL: int = 42
 
-# Optimisation & Entraînement (Méga Modèle)
-BATCH_SIZE: int = 16          # Taille de lot adaptée aux 24 788 séquences
-NUM_EPOCHS: int = 1000
-LR: float = 5e-4              # Taux optimisé pour architecture profonde
+# Optimisation & Entraînement (Échelle Complète 24 788 séquences)
+BATCH_SIZE: int = 128          # Taille de lot adaptée aux 24 788 séquences sur GPU
+NUM_EPOCHS: int = 80           # 80 époques x 155 batches = 12 400 pas d'optimisation
+LR: float = 5e-4              # Taux initial optimisé pour convergence stable
 WEIGHT_DECAY: float = 1e-4
 CLIP_GRAD_NORM: float = 1.0
 
 # Évaluation et Early Stopping
-PACE: int = NUM_EPOCHS                 # Évaluation tous les multiples de 'PACE' époques
-PATIENCE: int = 15            # Patience accrue pour convergence globale
-EVAL_PL_SAMPLES: int = 20     # Échantillons évalués par PL
+PACE: int = 5                  # Évaluation périodique toutes les 5 époques
+PATIENCE: int = 8             # Early stopping après 8 paliers sans amélioration (40 époques)
+EVAL_PL_SAMPLES: int = 30     # Échantillons résolus par PL (MILP HiGHS)
 
-# Dimensions & Architecture (Méga Modèle avec pur embedding de contexte)
+# Dimensions & Architecture (Augmented Neural ODE)
 INPUT_DIM: int = 20
-EMBED_DIM: int = 8          # Projection d'embedding des acides aminés
-HIDDEN_DIM: int = 1024         # GRU hidden dim étendu (512 en bidirectionnel)
-NUM_GRU_LAYERS: int = 3       # 3 couches GRU hiérarchiques
+EMBED_DIM: int = 64           # Projection d'embedding des acides aminés (résolution du goulot d'étranglement)
+HIDDEN_DIM: int = 512         # GRU hidden dim bidirectionnel (2 x 512 = 1024)
+NUM_GRU_LAYERS: int = 2       # 2 couches GRU hiérarchiques rapides et stables
 NUM_PROPS: int = 6
 PROP_DIM: int = 6
-CONTEXT_DIM: int = 1024        # Dimension de l'embedding de contexte continu
+CONTEXT_DIM: int = 512        # Dimension du contexte latent continu
 CONTEXT_LAYERS: int = 2       # Couches du MLP d'embedding de contexte
-ODE_HIDDEN_DIM: int = 1024     # Largeur du champ de vecteurs neural
-ODE_LAYERS: int = 3           # Couches profondes du champ de vecteurs MlpOde
+ODE_HIDDEN_DIM: int = 512     # Largeur du champ de vecteurs joint MlpOde
+ODE_LAYERS: int = 3           # Couches profondes du champ de vecteurs joint
 NUM_ODE_STEPS: int = 150
 ODE_METHOD: str = "rk4"
 BIDIRECTIONAL: bool = True
@@ -55,7 +55,7 @@ CONTEXT_WEIGHT: float = 0.5        # Poids de supervision de la trajectoire late
 FIELD_SCALE: float = float(NUM_ODE_STEPS - 1)  # dy/dt vaut (T-1) fois l'écart entre pas consécutifs
 
 # Ratios de découpage
-DATASET_FRACTION: float = 0.001 # 100% du jeu de données (24 788 séquences)
+DATASET_FRACTION: float = 1.0 # 100% du jeu de données (24 788 séquences)
 TRAIN_RATIO: float = 0.8
 VAL_RATIO: float = 0.1
 TEST_RATIO: float = 0.1
@@ -517,6 +517,9 @@ def runTraining(
 
     criterion: MaskedMseLoss = MaskedMseLoss(contextWeight=CONTEXT_WEIGHT)
     optimizer: torch.optim.AdamW = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    scheduler: torch.optim.lr_scheduler.CosineAnnealingLR = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=numEpochs, eta_min=1e-5
+    )
 
     # 5. Boucle d'entraînement
     totalSteps: int = numEpochs * len(trainLoader)
@@ -572,13 +575,16 @@ def runTraining(
             nBatches += 1
             globalStep += 1
 
+        scheduler.step()
+        currentLr: float = float(optimizer.param_groups[0]["lr"])
+
         avgTrainLoss: float = epochLoss / max(1, nBatches)
         avgTrainMse: float = epochMse / max(1, nBatches)
         history["trainEpochs"].append(epoch)
         history["trainLoss"].append(avgTrainLoss)
         history["trainMse"].append(avgTrainMse)
 
-        print(f"Époque [{epoch:02d}/{numEpochs:02d}] - Train Loss/MSE: {avgTrainMse:.4f}")
+        print(f"Époque [{epoch:03d}/{numEpochs:03d}] - LR: {currentLr:.6f} - Train Loss: {avgTrainLoss:.4f} | MSE: {avgTrainMse:.4f}")
 
         # 6. Évaluation à chaque multiple de 'PACE'
         if epoch % pace == 0 or epoch == numEpochs:
