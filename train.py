@@ -424,6 +424,36 @@ def evaluateModel(
     meanAcc: float = float(np.mean(accuracies)) if accuracies else 0.0
     return meanLoss, meanMse, meanAcc
 
+def splitSequences(
+    allSeqs: list[str],
+    trainRatio: float = TRAIN_RATIO,
+    valRatio: float = VAL_RATIO,
+    testRatio: float = TEST_RATIO,
+    fraction: float = 1.0,
+    maxSeqs: int | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Découpe la liste de séquences en train, val et test de manière reproductible.
+
+    >>> trainS, valS, testS = splitSequences(["A", "C", "D", "E"], trainRatio=0.5, valRatio=0.25, testRatio=0.25)
+    """
+    assert len(allSeqs) > 0, "allSeqs ne peut pas être vide" # Validation non vide
+    seqs: list[str] = list(allSeqs)
+    random.shuffle(seqs)
+    if fraction < 1.0:
+        seqs = seqs[:max(1, int(len(seqs) * fraction))]
+    if maxSeqs is not None:
+        seqs = seqs[:maxSeqs]
+
+    nTotal: int = len(seqs)
+    nTrain: int = max(1, int(nTotal * trainRatio))
+    nVal: int = max(1, int(nTotal * valRatio))
+
+    trainSeqs: list[str] = seqs[:nTrain]
+    valSeqs: list[str] = seqs[nTrain:nTrain + nVal]
+    testSeqs: list[str] = seqs[nTrain + nVal:]
+    assert len(trainSeqs) > 0 and len(valSeqs) > 0 and len(testSeqs) > 0, "Partitions vides" # Cohérence splits
+    return trainSeqs, valSeqs, testSeqs
+
 def runTraining(
     dataPath: str = DATA_PATH,
     datasetFraction: float = DATASET_FRACTION,
@@ -447,20 +477,9 @@ def runTraining(
 
     # 1. Chargement et partitionnement des séquences
     allSeqs: list[str] = loadFasta(dataPath)
-    random.shuffle(allSeqs)
-    if datasetFraction < 1.0:
-        allSeqs = allSeqs[:max(1, int(len(allSeqs) * datasetFraction))]
-    if maxSeqs is not None:
-        allSeqs = allSeqs[:maxSeqs]
-
-    nTotal: int = len(allSeqs)
-    nTrain: int = max(1, int(nTotal * TRAIN_RATIO))
-    nVal: int = max(1, int(nTotal * VAL_RATIO))
-
-    trainSeqs: list[str] = allSeqs[:nTrain]
-    valSeqs: list[str] = allSeqs[nTrain:nTrain + nVal]
-    testSeqs: list[str] = allSeqs[nTrain + nVal:]
-    assert len(trainSeqs) > 0 and len(valSeqs) > 0 and len(testSeqs) > 0, "Partitions vides" # Cohérence splits
+    trainSeqs, valSeqs, testSeqs = splitSequences(
+        allSeqs, trainRatio=TRAIN_RATIO, valRatio=VAL_RATIO, testRatio=TEST_RATIO, fraction=datasetFraction, maxSeqs=maxSeqs
+    )
 
     # 2. Sauvegarde des hyperparamètres dans config.json
     runConfig: dict[str, object] = {
