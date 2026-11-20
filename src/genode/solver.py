@@ -12,7 +12,7 @@ def rescaleTrajectory(
 ) -> torch.Tensor:
     """Remet à l'échelle physique réelle un tenseur de trajectoires normalisées (B, 150, D).
 
-    >>> yReal = rescaleTrajectory(torch.zeros(2, 150, 7))
+    >>> yReal = rescaleTrajectory(torch.zeros(2, 150, 6))
     """
     assert isinstance(yTrajectory, torch.Tensor), "yTrajectory doit être un torch.Tensor" # Validation du type
     props: list[str] = propNames or PROPERTY_NAMES
@@ -42,7 +42,7 @@ def solveSequencePl(
 ) -> torch.Tensor:
     """Résout le PL en nombres entiers pour trouver la séquence (B, 150, 20) minimisant sum (cand_p - y_i,p)^2.
 
-    >>> yTraj = torch.zeros(2, 150, 7)
+    >>> yTraj = torch.zeros(2, 150, 6)
     >>> mask = torch.ones(2, 150, dtype=torch.bool)
     >>> onehot = solveSequencePl(yTraj, mask)
     """

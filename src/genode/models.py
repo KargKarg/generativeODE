@@ -254,9 +254,9 @@ class MlpOde(nn.Module):
 
         Un contexte 3D (B, T, C) active le conditionnement dynamique c(t) par interpolation linéaire.
 
-        >>> ode = MlpOde(contextDim=7)
-        >>> traj = ode(torch.randn(7), torch.randn(7))
-        >>> trajDyn = ode(torch.randn(2, 150, 7), torch.randn(2, 6))
+        >>> ode = MlpOde(contextDim=6)
+        >>> traj = ode(torch.randn(6), torch.randn(6))
+        >>> trajDyn = ode(torch.randn(2, 150, 6), torch.randn(2, 6))
         """
         assert isinstance(context, torch.Tensor) and isinstance(y0, torch.Tensor), "Tenseurs requis" # Validation types
         assert context.ndim in (1, 2, 3) and y0.ndim in (1, 2), "Tenseurs 1D, 2D ou 3D requis" # Dimensions attendues
