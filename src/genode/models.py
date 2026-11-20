@@ -375,7 +375,10 @@ class GenerativeOdeModel(nn.Module):
 
         # Extinction hors zone valide, en miroir de l'extinction de la cible
         if mask is not None:
-            context = context * mask.unsqueeze(-1).to(dtype=context.dtype)
+            m: torch.Tensor = mask if mask.shape[1] == self.numOdeSteps else torch.zeros(batchSize, self.numOdeSteps, dtype=torch.bool, device=mask.device)
+            if mask.shape[1] != self.numOdeSteps:
+                m[:, :min(mask.shape[1], self.numOdeSteps)] = mask[:, :min(mask.shape[1], self.numOdeSteps)]
+            context = context * m.unsqueeze(-1).to(dtype=context.dtype)
         return context
 
     def forward(

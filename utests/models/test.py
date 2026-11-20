@@ -198,5 +198,19 @@ class TestModels(unittest.TestCase):
         assert contextTrack.grad is not None, "Gradients requis sur les tranches de contexte" # Flux vers c(t)
         assert ode.net[0].weight.grad is not None, "Gradients requis sur le champ de vecteurs" # Flux sur MLP
 
+    def testGenerativeOdeModelDynamicContext(self) -> None:
+        from genode import GenerativeOdeModel
+        model: GenerativeOdeModel = GenerativeOdeModel(
+            inputDim=20, embedDim=16, hiddenDim=32, numGruLayers=1,
+            numProps=6, propDim=6, contextDim=32, odeHiddenDim=32,
+            odeLayers=2, numOdeSteps=150, useDynamicContext=True,
+        )
+        x: torch.Tensor = torch.randn(2, 85, 20)
+        mask: torch.Tensor = torch.ones(2, 150, dtype=torch.bool)
+        predY, ctx = model(x, mask=mask)
+        assert predY.shape == (2, 150, 6), "Format (B, 150, 6) attendu pour predY" # Format trajectoire
+        assert ctx.shape == (2, 150, 32), "Format (B, 150, 32) attendu pour contexte dynamique" # Format contexte
+        assert not bool(torch.isnan(predY).any().item()), "Aucun NaN toléré dans predY" # Absence NaN
+
 if __name__ == "__main__":
     unittest.main()
