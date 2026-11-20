@@ -75,14 +75,16 @@ def testMlpOdeOutput(
     # Test batché: (B, P) et (B, D) -> (B, 150, D)
     effBatched: torch.Tensor = torch.randn(batchSize, numProps)
     y0Batched: torch.Tensor = torch.randn(batchSize, propDim)
-    outBatched: torch.Tensor = ode(effBatched, y0Batched)
+    resBatched = ode(effBatched, y0Batched)
+    outBatched: torch.Tensor = resBatched[0] if isinstance(resBatched, tuple) else resBatched
     assert isinstance(outBatched, torch.Tensor), "La sortie batchée doit être un torch.Tensor" # Validation type
     assert outBatched.shape == (batchSize, numSteps, propDim), f"Shape attendue ({batchSize}, {numSteps}, {propDim}), obtenu {tuple(outBatched.shape)}" # Format (B, 150, D)
 
     # Test non-batché: (P,) et (D,) -> (1, 150, D)
     effSingle: torch.Tensor = torch.randn(numProps)
     y0Single: torch.Tensor = torch.randn(propDim)
-    outSingle: torch.Tensor = ode(effSingle, y0Single)
+    resSingle = ode(effSingle, y0Single)
+    outSingle: torch.Tensor = resSingle[0] if isinstance(resSingle, tuple) else resSingle
     assert isinstance(outSingle, torch.Tensor), "La sortie non-batchée doit être un torch.Tensor" # Validation type
     assert outSingle.shape == (1, numSteps, propDim), f"Shape attendue (1, {numSteps}, {propDim}), obtenu {tuple(outSingle.shape)}" # Format (1, 150, D)
 
@@ -181,12 +183,12 @@ class TestModels(unittest.TestCase):
 
     def testMlpOdeDynamicContext(self) -> None:
         from genode import MlpOde, interpolateContext
-        ode: MlpOde = MlpOde(contextDim=6, propDim=6, hiddenDim=64, numSteps=150, fieldScale=149.0)
+        ode: MlpOde = MlpOde(contextDim=6, propDim=6, hiddenDim=64, numSteps=150, fieldScale=149.0, autonomousContext=False)
         contextTrack: torch.Tensor = torch.randn(4, 150, 6, requires_grad=True)
         y0Batched: torch.Tensor = torch.randn(4, 6)
 
-        # 1. Intégration conditionnée par un contexte dynamique c(t)
-        traj: torch.Tensor = ode(contextTrack, y0Batched)
+        # 1. Intégration conditionnée par un contexte dynamique c(t) externe
+        traj, _ = ode(contextTrack, y0Batched)
         assert traj.shape == (4, 150, 6), "Shape attendue (4, 150, 6) pour contexte dynamique" # Format (B, 150, D)
 
         # 2. L'interpolation renvoie exactement les nœuds de la grille
@@ -196,20 +198,38 @@ class TestModels(unittest.TestCase):
         # 3. Rétro-propagation jusqu'aux tranches de contexte
         traj.sum().backward()
         assert contextTrack.grad is not None, "Gradients requis sur les tranches de contexte" # Flux vers c(t)
-        assert ode.net[0].weight.grad is not None, "Gradients requis sur le champ de vecteurs" # Flux sur MLP
+        assert ode.propNet[0].weight.grad is not None, "Gradients requis sur le champ de vecteurs" # Flux sur MLP
+
+    def testAutonomousAugmentedOde(self) -> None:
+        from genode import MlpOde
+        ode: MlpOde = MlpOde(contextDim=16, propDim=6, hiddenDim=32, numSteps=150, autonomousContext=True)
+        c0: torch.Tensor = torch.randn(2, 16, requires_grad=True)
+        y0: torch.Tensor = torch.randn(2, 6, requires_grad=True)
+
+        predY, predC = ode(c0, y0)
+        assert predY.shape == (2, 150, 6), "Format (2, 150, 6) attendu pour predY" # Format propriétés
+        assert predC.shape == (2, 150, 16), "Format (2, 150, 16) attendu pour predC" # Format contexte autonome
+        assert not bool(torch.isnan(predY).any().item()) and not bool(torch.isnan(predC).any().item()), "Aucun NaN" # Absence NaN
+
+        loss = predY.sum() + predC.sum()
+        loss.backward()
+        assert c0.grad is not None and y0.grad is not None, "Gradients requis sur c0 et y0" # Flux joint
+        assert ode.contextNet[0].weight.grad is not None, "Gradients requis sur contextNet" # Flux contextNet
+        assert ode.propNet[0].weight.grad is not None, "Gradients requis sur propNet" # Flux propNet
 
     def testGenerativeOdeModelDynamicContext(self) -> None:
         from genode import GenerativeOdeModel
         model: GenerativeOdeModel = GenerativeOdeModel(
             inputDim=20, embedDim=16, hiddenDim=32, numGruLayers=1,
             numProps=6, propDim=6, contextDim=32, odeHiddenDim=32,
-            odeLayers=2, numOdeSteps=150, useDynamicContext=True,
+            odeLayers=2, numOdeSteps=150, useDynamicContext=True, autonomousContext=True,
         )
         x: torch.Tensor = torch.randn(2, 85, 20)
         mask: torch.Tensor = torch.ones(2, 150, dtype=torch.bool)
-        predY, ctx = model(x, mask=mask)
+        predY, ctx, cTeacher = model(x, mask=mask, returnTeacher=True)
         assert predY.shape == (2, 150, 6), "Format (B, 150, 6) attendu pour predY" # Format trajectoire
         assert ctx.shape == (2, 150, 32), "Format (B, 150, 32) attendu pour contexte dynamique" # Format contexte
+        assert cTeacher.shape == (2, 150, 32), "Format (B, 150, 32) attendu pour enseignant" # Format teacher
         assert not bool(torch.isnan(predY).any().item()), "Aucun NaN toléré dans predY" # Absence NaN
 
 if __name__ == "__main__":

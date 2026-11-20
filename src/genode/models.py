@@ -142,17 +142,22 @@ class ContextEncoder(nn.Module):
         self.net: nn.Sequential = nn.Sequential(*layers)
 
     def forward(self, h: torch.Tensor) -> torch.Tensor:
-        """Projette l'état latent (B, H) ou (H,) vers l'embedding de contexte (B, C) ou (1, C).
+        """Projette l'état latent (B, H), (H,) ou (B, L, H) vers l'embedding de contexte.
 
         >>> encoder = ContextEncoder(inputDim=256, contextDim=128)
         >>> out = encoder(torch.randn(256))
+        >>> outSeq = encoder(torch.randn(2, 80, 256))
         """
         assert isinstance(h, torch.Tensor), "h doit être un torch.Tensor" # Validation type
-        assert h.ndim in (1, 2), f"Tenseur attendu 1D ou 2D, reçu {h.ndim}D" # Dimension valide
+        assert h.ndim in (1, 2, 3), f"Tenseur attendu 1D, 2D ou 3D, reçu {h.ndim}D" # Dimension valide
         assert h.shape[-1] == self.inputDim, f"Dimension cachée attendue {self.inputDim}, obtenu {h.shape[-1]}" # Caractéristiques
 
-        t: torch.Tensor = h.unsqueeze(0) if h.ndim == 1 else h # Auto-batching (H,) -> (1, H)
-        return self.net(t)
+        if h.ndim == 1:
+            return self.net(h.unsqueeze(0))
+        if h.ndim == 3:
+            bSize, seqLen, hiddenDim = h.shape
+            return self.net(h.reshape(bSize * seqLen, hiddenDim)).reshape(bSize, seqLen, self.contextDim)
+        return self.net(h)
 
 ParameterDecoder = ContextEncoder
 
@@ -197,12 +202,12 @@ def interpolateContext(context: torch.Tensor, t: float | torch.Tensor) -> torch.
     return torch.lerp(context[:, lowIdx], context[:, lowIdx + 1], weight)
 
 class MlpOde(nn.Module):
-    """Intègre les propriétés biophysiques continues par champ de vecteurs neural conditionné par contexte.
+    """Intègre les propriétés biophysiques et le contexte par système différentiel autonome augmenté.
 
     >>> ode = MlpOde(contextDim=128, propDim=6, hiddenDim=64, numSteps=150, numLayers=3, method="rk4")
-    >>> ctx = torch.randn(4, 128)
+    >>> ctx0 = torch.randn(4, 128)
     >>> y0 = torch.randn(4, 6)
-    >>> traj = ode(ctx, y0)
+    >>> predY, predC = ode(ctx0, y0)
     """
 
     def __init__(
@@ -218,6 +223,7 @@ class MlpOde(nn.Module):
         rtol: float = 1e-5,
         atol: float = 1e-5,
         fieldScale: float = 1.0,
+        autonomousContext: bool = True,
         **kwargs: object,
     ) -> None:
         super().__init__()
@@ -234,29 +240,39 @@ class MlpOde(nn.Module):
         self.adjoint: bool = adjoint
         self.rtol: float = rtol
         self.atol: float = atol
+        self.autonomousContext: bool = autonomousContext
         # Adimensionnalisation: sur t de [0, 1] et T pas, dy/dt vaut (T-1) fois l'écart entre pas
         self.fieldScale: float = float(numSteps - 1) if fieldScale <= 0.0 else fieldScale
 
         self.timeEmbedding: FourierTimeEmbedding = FourierTimeEmbedding(numFreqs=numFreqs)
-        inDim: int = propDim + self.contextDim + self.timeEmbedding.outputDim
 
-        # Champ de vecteurs neural profond: dy/dt = f(y, context, gamma(t))
-        layers: list[nn.Module] = [nn.Linear(inDim, hiddenDim), nn.SiLU()]
+        # 1. Champ de dynamique autonome du contexte latent: dc/dt = fc(c, gamma(t))
+        cInDim: int = self.contextDim + self.timeEmbedding.outputDim
+        layersC: list[nn.Module] = [nn.Linear(cInDim, hiddenDim), nn.SiLU()]
         for _ in range(numLayers - 1):
-            layers.extend([nn.Linear(hiddenDim, hiddenDim), nn.SiLU()])
-        layers.append(nn.Linear(hiddenDim, propDim))
-        self.net: nn.Sequential = nn.Sequential(*layers)
-        nn.init.zeros_(self.net[-1].weight)
-        nn.init.zeros_(self.net[-1].bias)
+            layersC.extend([nn.Linear(hiddenDim, hiddenDim), nn.SiLU()])
+        layersC.append(nn.Linear(hiddenDim, self.contextDim))
+        self.contextNet: nn.Sequential = nn.Sequential(*layersC)
+        nn.init.zeros_(self.contextNet[-1].weight)
+        nn.init.zeros_(self.contextNet[-1].bias)
 
-    def forward(self, context: torch.Tensor, y0: torch.Tensor) -> torch.Tensor:
-        """Intègre les trajectoires de 0 à 1 via torchdiffeq et renvoie (B, 150, D).
+        # 2. Champ d'émission des propriétés biophysiques: dy/dt = fy(y, c, gamma(t))
+        pInDim: int = propDim + self.contextDim + self.timeEmbedding.outputDim
+        layersP: list[nn.Module] = [nn.Linear(pInDim, hiddenDim), nn.SiLU()]
+        for _ in range(numLayers - 1):
+            layersP.extend([nn.Linear(hiddenDim, hiddenDim), nn.SiLU()])
+        layersP.append(nn.Linear(hiddenDim, propDim))
+        self.propNet: nn.Sequential = nn.Sequential(*layersP)
+        nn.init.zeros_(self.propNet[-1].weight)
+        nn.init.zeros_(self.propNet[-1].bias)
+        self.net: nn.Sequential = self.propNet # Rétro-compatibilité
 
-        Un contexte 3D (B, T, C) active le conditionnement dynamique c(t) par interpolation linéaire.
+    def forward(self, context: torch.Tensor, y0: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
+        """Intègre les trajectoires de 0 à 1 via torchdiffeq et renvoie (predY, predContext).
 
         >>> ode = MlpOde(contextDim=6)
-        >>> traj = ode(torch.randn(6), torch.randn(6))
-        >>> trajDyn = ode(torch.randn(2, 150, 6), torch.randn(2, 6))
+        >>> predY, predC = ode(torch.randn(6), torch.randn(6))
+        >>> predY, predC = ode(torch.randn(2, 150, 6), torch.randn(2, 6))
         """
         assert isinstance(context, torch.Tensor) and isinstance(y0, torch.Tensor), "Tenseurs requis" # Validation types
         assert context.ndim in (1, 2, 3) and y0.ndim in (1, 2), "Tenseurs 1D, 2D ou 3D requis" # Dimensions attendues
@@ -267,33 +283,44 @@ class MlpOde(nn.Module):
         yCurr: torch.Tensor = y0.unsqueeze(0) if y0.ndim == 1 else y0
         assert ctx.shape[0] == yCurr.shape[0], f"Taille de batch incohérente: {ctx.shape[0]} vs {yCurr.shape[0]}" # Cohérence batch
 
-        isDynamic: bool = ctx.ndim == 3 # Contexte c(t) le long de la trajectoire
         batchSize: int = yCurr.shape[0]
         tSpan: torch.Tensor = torch.linspace(0.0, 1.0, self.numSteps, device=yCurr.device, dtype=yCurr.dtype)
+        solverFunc = odeint_adjoint if self.adjoint else odeint
 
+        if self.autonomousContext:
+            # État joint augmenté z(t) = [y(t), c(t)] intégré en roue libre depuis z(0)
+            c0: torch.Tensor = ctx[:, 0, :] if ctx.ndim == 3 else ctx
+            z0: torch.Tensor = torch.cat([yCurr, c0], dim=-1) # (B, P + C)
+
+            def odeJointFunc(t: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+                yStep: torch.Tensor = z[:, :self.propDim]
+                cStep: torch.Tensor = z[:, self.propDim:]
+                tTensor: torch.Tensor = torch.full((batchSize, 1), fill_value=float(t), device=z.device, dtype=z.dtype)
+                tFeat: torch.Tensor = self.timeEmbedding(tTensor)
+                dc: torch.Tensor = self.contextNet(torch.cat([cStep, tFeat], dim=-1)) * self.fieldScale
+                dy: torch.Tensor = self.propNet(torch.cat([yStep, cStep, tFeat], dim=-1)) * self.fieldScale
+                return torch.cat([dy, dc], dim=-1)
+
+            zTrajectory: torch.Tensor = solverFunc(odeJointFunc, z0, tSpan, method=self.method, rtol=self.rtol, atol=self.atol)
+            zTrajBatched: torch.Tensor = zTrajectory.transpose(0, 1) # (B, T, P + C)
+            return zTrajBatched[:, :, :self.propDim], zTrajBatched[:, :, self.propDim:]
+
+        # Mode non-autonome guidé par contexte externe
+        isDynamic: bool = ctx.ndim == 3
         def odeFunc(t: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
             tTensor: torch.Tensor = torch.full((batchSize, 1), fill_value=float(t), device=y.device, dtype=y.dtype)
             tFeat: torch.Tensor = self.timeEmbedding(tTensor)
             ctxStep: torch.Tensor = interpolateContext(ctx, t) if isDynamic else ctx
-            return self.net(torch.cat([y, ctxStep, tFeat], dim=-1)) * self.fieldScale
+            return self.propNet(torch.cat([y, ctxStep, tFeat], dim=-1)) * self.fieldScale
 
-        solverFunc = odeint_adjoint if self.adjoint else odeint
-        trajectory: torch.Tensor = solverFunc(
-            odeFunc,
-            yCurr,
-            tSpan,
-            method=self.method,
-            rtol=self.rtol,
-            atol=self.atol,
-        )
-
-        return trajectory.transpose(0, 1)
+        trajectory: torch.Tensor = solverFunc(odeFunc, yCurr, tSpan, method=self.method, rtol=self.rtol, atol=self.atol)
+        return trajectory.transpose(0, 1), ctx
 
 class GenerativeOdeModel(nn.Module):
-    """Modèle de bout en bout pour l'encodage et la génération de trajectoires par ODE conditionnée par contexte.
+    """Modèle génératif de novo par intégration conjointe des propriétés et du contexte latent.
 
     >>> model = GenerativeOdeModel(useDynamicContext=True)
-    >>> predY, ctx = model(torch.randn(2, 90, 20))
+    >>> predY, predC = model(torch.randn(2, 90, 20))
     """
 
     def __init__(
@@ -313,13 +340,16 @@ class GenerativeOdeModel(nn.Module):
         numFreqs: int = 8,
         odeMethod: str = "rk4",
         useDynamicContext: bool = True,
+        autonomousContext: bool = True,
         fieldScale: float = 1.0,
         **kwargs: object,
     ) -> None:
         super().__init__()
         self.contextDim: int = contextDim
+        self.propDim: int = propDim
         self.numOdeSteps: int = numOdeSteps
         self.useDynamicContext: bool = useDynamicContext
+        self.autonomousContext: bool = autonomousContext
         self.encoder: GruEncoder = GruEncoder(
             inputDim=inputDim,
             embedDim=embedDim,
@@ -346,6 +376,7 @@ class GenerativeOdeModel(nn.Module):
             numLayers=odeLayers,
             numFreqs=numFreqs,
             method=odeMethod,
+            autonomousContext=autonomousContext,
             fieldScale=fieldScale,
         )
 
@@ -361,9 +392,8 @@ class GenerativeOdeModel(nn.Module):
         assert seqStates.ndim == 3, f"Tenseur 3D attendu (B, L, 2*H), reçu {seqStates.ndim}D" # Dimension valide
         batchSize, seqLen, _ = seqStates.shape
 
-        # Projection position par position via le MLP de contexte partagé
-        flatStates: torch.Tensor = seqStates.reshape(batchSize * seqLen, -1)
-        ctxSeq: torch.Tensor = self.contextHead(flatStates).reshape(batchSize, seqLen, self.contextDim)
+        # Projection position par position via ContextEncoder
+        ctxSeq: torch.Tensor = self.contextHead(seqStates)
 
         # Alignement sur l'horizon fixe T des pas d'intégration
         context: torch.Tensor = torch.zeros(
@@ -383,20 +413,36 @@ class GenerativeOdeModel(nn.Module):
 
     def forward(
         self,
-        x: torch.Tensor,
+        x: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
         y0: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Exécute la chaîne complète et renvoie (predY, context).
+        c0: torch.Tensor | None = None,
+        returnTeacher: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Exécute l'intégration autonome de z(t) = [y(t), c(t)] et renvoie (predY, predC) ou (predY, predC, cTarget).
 
         >>> model = GenerativeOdeModel()
         >>> predY, ctx = model(torch.randn(1, 90, 20))
         """
-        if self.useDynamicContext:
+        assert x is not None or c0 is not None, "Au moins la séquence x ou le germe c0 requis" # Entrée requise
+        cTarget: torch.Tensor | None = None
+
+        if x is not None:
             h, seqStates = self.encoder(x, mask=mask, returnStates=True)
-            context: torch.Tensor = self.buildDynamicContext(seqStates, mask=mask)
+            if self.useDynamicContext:
+                cTarget = self.buildDynamicContext(seqStates, mask=mask)
+                initC: torch.Tensor = c0 if c0 is not None else cTarget[:, 0, :]
+            else:
+                initC = c0 if c0 is not None else self.contextHead(h)
+            initY: torch.Tensor = y0 if y0 is not None else self.initHead(seqStates[:, 0, :])
         else:
-            h = self.encoder(x, mask=mask)
-            context = self.contextHead(h)
-        initY: torch.Tensor = y0 if y0 is not None else self.initHead(h)
-        return self.ode(context, initY), context
+            assert c0 is not None, "c0 requis si x est absent pour génération autonome" # Germe latent
+            initC = c0
+            initY = y0 if y0 is not None else torch.zeros(c0.shape[0], self.propDim, device=c0.device, dtype=c0.dtype)
+
+        res = self.ode(initC if self.autonomousContext else (cTarget if cTarget is not None else initC), initY)
+        predY, predC = res if isinstance(res, tuple) else (res, initC)
+
+        if returnTeacher and cTarget is not None:
+            return predY, predC, cTarget
+        return predY, predC

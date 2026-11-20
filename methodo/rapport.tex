@@ -369,64 +369,56 @@ Pour déduire la condition initiale du système dynamique $\mathbf{y}_0 \in \mat
 \hat{\mathbf{y}}_0 = W_2 \, \text{SiLU}\big(W_1 \mathbf{h} + \mathbf{b}_1\big) + \mathbf{b}_2, \quad \text{SiLU}(x) = \frac{x}{1 + e^{-x}}.
 \end{equation}
 
-\section{Moteur Dynamique : Neural ODE et Neural SDE Conditionnées par Contexte}
+\section{Moteur Dynamique : Augmented Neural ODE avec Propagation Autonome du Contexte}
 
-\subsection{Conditionnement direct par embedding}
-Le champ de vecteurs spatial de la protéine est directement modulé par l'embedding de contexte $\mathbf{c} \in \mathbb{R}^C$ extrait de la séquence. Aucun effet de population ni addition $\boldsymbol{\theta}_{\text{pop}} + \boldsymbol{\eta}$ n'est introduit, garantissant une transmission directe et non distordue du signal séquentiel vers la dynamique continue.
+\subsection{Système différentiel augmenté \texorpdfstring{$\mathbf{z}(t) = [\mathbf{y}(t), \mathbf{c}(t)]$}{z(t)}}
+Dans l'architecture conventionnelle, un contexte statique $\mathbf{c} \in \mathbb{R}^C$ imposé de l'extérieur ne permet pas de capturer les transitions fines résidu par résidu. À l'inverse, injecter un contexte dynamique externe $\mathbf{c}(t)$ nécessite de connaître la séquence cible $x$ à l'avance, ce qui empêche la génération autonome \textit{de novo}.
 
-\subsection{Branche déterministe : Neural ODE (\texttt{MlpOde})}
-Dans la configuration déterministe, la trajectoire temporelle $y(t) \in \mathbb{R}^P$ est solution d'une équation différentielle ordinaire non-linéaire :
+Pour surmonter cette limitation, nous formulons la dynamique sous forme d'un \textbf{système différentiel augmenté} (\textit{Augmented Neural ODE}) où l'état joint $\mathbf{z}(t) \in \mathbb{R}^{P + C}$ intègre simultanément les propriétés biophysiques $\mathbf{y}(t) \in \mathbb{R}^P$ ($P = 6$) et l'état de contexte latent $\mathbf{c}(t) \in \mathbb{R}^C$ ($C = 256$ ou $1024$) :
 \begin{equation}
-\frac{\mathrm{d}\mathbf{y}}{\mathrm{d}t} = \mathbf{f}_\theta\big(\mathbf{y}(t), \mathbf{c}, t\big), \quad t \in [0, 1], \quad \mathbf{y}(0) = \mathbf{y}_0.
-\label{eq:neural_ode}
+\mathbf{z}(t) = \begin{bmatrix} \mathbf{y}(t) \\ \mathbf{c}(t) \end{bmatrix} \in \mathbb{R}^{P + C}, \quad t \in [0, 1].
 \end{equation}
 
-Le champ de vecteurs $\mathbf{f}_\theta : \mathbb{R}^{P + C + 1} \to \mathbb{R}^P$ est paramétré par un perceptron profond à $N_{\text{layers}} = 4$ couches de largeur $256$ avec activations SiLU :
-\begin{align}
-\mathbf{h}_1 &= \text{SiLU}\big(W_1 [\mathbf{y}, \mathbf{c}, t] + \mathbf{b}_1\big), \\
-\mathbf{h}_2 &= \text{SiLU}\big(W_2 \mathbf{h}_1 + \mathbf{b}_2\big), \\
-\mathbf{f}_\theta &= W_3 \mathbf{h}_2 + \mathbf{b}_3.
-\end{align}
-Les poids de la dernière couche sont initialisés à zéro ($W_3 = 0, \mathbf{b}_3 = 0$) pour garantir la stabilité au premier pas d'intégration (champ initialement nul).
-
-L'intégration sur les $T = 150$ pas est assurée par le schéma classique de Runge-Kutta d'ordre 4 (RK4) :
+Le système différentiel joint s'exprime sous forme découplée et continue :
 \begin{equation}
-\mathbf{y}_{k+1} = \mathbf{y}_k + \frac{\Delta t}{6} \big(\mathbf{k}_1 + 2\mathbf{k}_2 + 2\mathbf{k}_3 + \mathbf{k}_4\big).
-\end{equation}
-
-\subsection{Branche stochastique : Neural SDE (\texttt{MlpSde})}
-Afin de capturer la stochasticité intrinsèque, les degrés de liberté conformationnels et la variabilité inter-séquences, nous formulons la dynamique sous forme d'une \textbf{équation différentielle stochastique d'Itô} conditionnée :
-\begin{equation}
-\mathrm{d}\mathbf{y}_t = \mathbf{f}_\theta(\mathbf{y}_t, \mathbf{c}, t) \, \mathrm{d}t + \mathcal{T} \cdot \mathbf{g}_\phi(\mathbf{y}_t, \mathbf{c}, t) \odot \mathrm{d}\mathbf{W}_t,
-\label{eq:neural_sde}
+\frac{\mathrm{d}}{\mathrm{d}t} \begin{bmatrix} \mathbf{y}(t) \\ \mathbf{c}(t) \end{bmatrix} = \begin{bmatrix} \mathbf{f}_y\big(\mathbf{y}(t), \mathbf{c}(t), \boldsymbol{\gamma}(t)\big) \cdot s_{\text{field}} \\ \mathbf{f}_c\big(\mathbf{c}(t), \boldsymbol{\gamma}(t)\big) \cdot s_{\text{field}} \end{bmatrix}, \quad \mathbf{z}(0) = \begin{bmatrix} \mathbf{y}_0 \\ \mathbf{c}_0 \end{bmatrix},
+\label{eq:augmented_neural_ode}
 \end{equation}
 où :
 \begin{itemize}
-    \item $\mathbf{f}_\theta(\cdot) \in \mathbb{R}^P$ est le vecteur de dérive (\textit{drift}) déterministe, alimenté par $[\mathbf{y}, \mathbf{c}, t]$ ;
-    \item $\mathbf{g}_\phi(\cdot) \in \mathbb{R}^P$ est le vecteur de volatilité (\textit{diffusion}), produit par un réseau spécifique terminé par une fonction d'activation \textit{Softplus} garantissant la stricte positivité :
-    \begin{equation}
-    \sigma_p(t) = \text{Softplus}(u_p) = \ln\big(1 + e^{u_p}\big) > 0 ;
-    \end{equation}
-    \item $\mathbf{W}_t$ est un processus brownien standard $P$-dimensionnel ;
-    \item $\mathcal{T} \ge 0$ est la température stochastique d'échantillonnage.
+    \item $\boldsymbol{\gamma}(t) \in \mathbb{R}^{17}$ est l'encodage de Fourier dyadique ($8$ fréquences) éliminant le biais spectral ;
+    \item $\mathbf{f}_c : \mathbb{R}^{C + 17} \to \mathbb{R}^C$ propage de manière autonome la grammaire et les transitions internes de la chaîne peptidique sans guidage séquentiel extérieur ;
+    \item $\mathbf{f}_y : \mathbb{R}^{P + C + 17} \to \mathbb{R}^P$ projette ce contexte instantané $\mathbf{c}(t)$ en variations locales de propriétés physico-chimiques $\mathbf{y}(t)$ ;
+    \item $s_{\text{field}} > 0$ est le facteur d'adimensionnalisation temporelle reliant l'intervalle continu $[0, 1]$ à la longueur discrète $T$.
 \end{itemize}
 
-L'intégration discrète est exécutée nativement par le \textbf{schéma d'Euler-Maruyama} :
+\subsection{Condition initiale et double rôle du Bi-GRU}
+À la position $j = 0$ (extrémité N-terminale), l'état caché du Bi-GRU réunit la lecture locale du premier résidu $\overrightarrow{\mathbf{h}}_1$ et la lecture récurrente inverse de l'intégralité de la protéine $\overleftarrow{\mathbf{h}}_1$. L'état initial du système joint est directement issu de cette position clé :
 \begin{equation}
-\mathbf{y}_{k+1} = \mathbf{y}_k + \mathbf{f}_\theta(\mathbf{y}_k, \mathbf{c}, t_k) \, \Delta t + \mathcal{T} \cdot \mathbf{g}_\phi(\mathbf{y}_k, \mathbf{c}, t_k) \sqrt{\Delta t} \, \boldsymbol{\xi}_k, \quad \boldsymbol{\xi}_k \sim \mathcal{N}(\mathbf{0}, \mathbf{I}_P).
-\label{eq:euler_maruyama}
+\mathbf{c}_0 = \text{MLP}_{\text{context}}\big(\mathbf{h}_0\big), \quad \mathbf{y}_0 = \text{MLP}_{\text{init}}\big(\mathbf{h}_0\big).
 \end{equation}
 
-Les sorties de dérive $\boldsymbol{\mu}(t)$ et de volatilité $\boldsymbol{\sigma}(t)$ permettent de construire des \textbf{tubes de confiance} $[\boldsymbol{\mu}(t) - \boldsymbol{\sigma}(t), \boldsymbol{\mu}(t) + \boldsymbol{\sigma}(t)]$ le long de chaque trajectoire prédite.
+Une fois $\mathbf{z}_0 = [\mathbf{y}_0, \mathbf{c}_0]$ initialisé, l'intégrateur numérique (Runge-Kutta d'ordre 4, RK4) résout le système en \textbf{roue libre absolue} sur les $T = 150$ pas de discrétisation temporelle.
 
-\section{Critère d'Optimisation : Erreur Quadratique Moyenne (MSE) Masquée}
+\subsection{Génération De Novo sans séquence d'entrée}
+En phase d'inférence ou d'exploration générative, le Bi-GRU est désactivé. Il suffit d'échantillonner un germe latent initial $\mathbf{z}_0 = [\mathbf{y}_0, \mathbf{c}_0] \sim \mathcal{N}(\mathbf{0}, \mathbf{I})$ (ou d'interpoler entre les germes de deux protéines connues). L'intégration autonome produit la trajectoire 6D complète $\hat{\mathbf{y}}(t)$, qui est ensuite convertie en séquence canonique par le solveur d'optimisation discrète.
 
-\subsection{Objectif supervisé direct (\texttt{MaskedMseLoss})}
-La perte totale correspond rigoureusement à l'erreur quadratique moyenne de reconstruction spatio-temporelle sur les positions actives de la fenêtre glissante :
+\section{Critère d'Optimisation : Supervision Conjointe et Guidage Enseignant}
+
+\subsection{Perte conjointe multi-objectifs (\texttt{MaskedMseLoss})}
+Afin de guider la dynamique autonome $\mathbf{f}_c$ vers des trajectoires sémantiquement valides, nous exploitons l'encodeur Bi-GRU comme \textbf{professeur} (\textit{teacher}) durant l'entraînement. L'encodeur produit la trajectoire cible de contexte $\mathbf{c}_{\text{cible}}(t)$ alignée sur chaque fenêtre spatiale.
+
+La fonction de coût totale minimise conjointement l'erreur sur les descripteurs physiques et l'erreur d'alignement de la dynamique latente :
 \begin{equation}
-\mathcal{L} = \mathcal{L}_{\text{MSE}} = \frac{1}{\sum_{b=1}^B \sum_{i=1}^T M_{b, i} \cdot P + \varepsilon} \sum_{b=1}^B \sum_{i=1}^T M_{b, i} \sum_{p=1}^P \left( \hat{Y}_{b, i, p} - Y_{b, i, p} \right)^2.
+\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{MSE}}\big(\hat{\mathbf{y}}, \mathbf{y}_{\text{cible}}\big) + \lambda_c \, \mathcal{L}_{\text{context}}\big(\hat{\mathbf{c}}, \mathbf{c}_{\text{cible}}\big),
+\label{eq:joint_loss}
 \end{equation}
-Aucune pénalité secondaire sur les moyennes ou de divergence KL n'est appliquée : le gradient rétro-propagé sert à $100\%$ à aligner le champ dynamique sur les trajectoires biophysiques vraies, éliminant tout écrasement ou masquage de signal.
+avec :
+\begin{align}
+\mathcal{L}_{\text{MSE}}\big(\hat{\mathbf{y}}, \mathbf{y}_{\text{cible}}\big) &= \frac{\sum_{b, i} M_{b, i} \sum_{p=1}^P \left(\hat{y}_{b, i, p} - y_{b, i, p}^{\text{cible}}\right)^2}{\sum_{b, i} M_{b, i} \cdot P + \varepsilon}, \\
+\mathcal{L}_{\text{context}}\big(\hat{\mathbf{c}}, \mathbf{c}_{\text{cible}}\big) &= \frac{\sum_{b, i} M_{b, i} \sum_{c=1}^C \left(\hat{c}_{b, i, c} - c_{b, i, c}^{\text{cible}}\right)^2}{\sum_{b, i} M_{b, i} \cdot C + \varepsilon},
+\end{align}
+où $\lambda_c \ge 0$ (fixé à $0.5$ par défaut) pondère l'alignement latent sans contraindre artificiellement l'émission des propriétés.
 
 \section{Résolution Inverse par Programmation Linéaire (MILP)}
 

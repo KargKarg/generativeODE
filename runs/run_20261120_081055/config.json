@@ -1,12 +1,10 @@
 {
-  "timestamp": "20261119_162920",
+  "timestamp": "20261120_081055",
   "seed": 42,
-  "datasetFraction": 0.000125,
-  "useSde": true,
-  "temperature": 1.0,
-  "batchSize": 4,
+  "datasetFraction": 0.001,
+  "batchSize": 16,
   "numEpochs": 1000,
-  "lr": 0.001,
+  "lr": 0.0005,
   "weightDecay": 0.0001,
   "pace": 1000,
   "patience": 15,
@@ -19,9 +17,11 @@
   "contextLayers": 2,
   "odeHiddenDim": 1024,
   "odeLayers": 3,
+  "useDynamicContext": true,
+  "fieldScale": 149.0,
   "splits": {
-    "train": 1,
-    "val": 1,
-    "test": 1
+    "train": 19,
+    "val": 2,
+    "test": 3
   }
 }

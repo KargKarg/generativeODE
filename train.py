@@ -22,9 +22,9 @@ RUN_DIR: str = "runs"
 SEED_VAL: int = 42
 
 # Optimisation & Entraînement (Méga Modèle)
-BATCH_SIZE: int = 4          # Taille de lot adaptée aux 24 788 séquences
+BATCH_SIZE: int = 16          # Taille de lot adaptée aux 24 788 séquences
 NUM_EPOCHS: int = 1000
-LR: float = 1e-3              # Taux optimisé pour architecture profonde
+LR: float = 5e-4              # Taux optimisé pour architecture profonde
 WEIGHT_DECAY: float = 1e-4
 CLIP_GRAD_NORM: float = 1.0
 
@@ -49,14 +49,16 @@ ODE_METHOD: str = "rk4"
 BIDIRECTIONAL: bool = True
 
 # Conditionnement et adimensionnalisation du champ de vecteurs
-USE_DYNAMIC_CONTEXT: bool = True   # Contexte c(t) par position, interpolé linéairement
+USE_DYNAMIC_CONTEXT: bool = True   # Contexte c(t) par position, aligné sur les fenêtres
+AUTONOMOUS_CONTEXT: bool = True    # Intégration autonome conjointe de z(t) = [y(t), c(t)]
+CONTEXT_WEIGHT: float = 0.5        # Poids de supervision de la trajectoire latente c(t)
 FIELD_SCALE: float = float(NUM_ODE_STEPS - 1)  # dy/dt vaut (T-1) fois l'écart entre pas consécutifs
 
 # Ratios de découpage
-DATASET_FRACTION: float = 0.000125 # 100% du jeu de données (24 788 séquences)
-TRAIN_RATIO: float = 1/3
-VAL_RATIO: float = 1/3
-TEST_RATIO: float = 1/3
+DATASET_FRACTION: float = 0.001 # 100% du jeu de données (24 788 séquences)
+TRAIN_RATIO: float = 0.8
+VAL_RATIO: float = 0.1
+TEST_RATIO: float = 0.1
 
 def setGlobalSeed(seed: int = SEED_VAL) -> None:
     """Garantit la reproductibilité globale des tirages aléatoires du pipeline d'entraînement.
@@ -481,6 +483,8 @@ def runTraining(
         "odeHiddenDim": ODE_HIDDEN_DIM,
         "odeLayers": ODE_LAYERS,
         "useDynamicContext": USE_DYNAMIC_CONTEXT,
+        "autonomousContext": AUTONOMOUS_CONTEXT,
+        "contextWeight": CONTEXT_WEIGHT,
         "fieldScale": FIELD_SCALE,
         "splits": {"train": len(trainSeqs), "val": len(valSeqs), "test": len(testSeqs)},
     }
@@ -507,10 +511,11 @@ def runTraining(
         odeLayers=ODE_LAYERS,
         odeMethod=ODE_METHOD,
         useDynamicContext=USE_DYNAMIC_CONTEXT,
+        autonomousContext=AUTONOMOUS_CONTEXT,
         fieldScale=FIELD_SCALE,
     ).to(DEVICE)
 
-    criterion: MaskedMseLoss = MaskedMseLoss()
+    criterion: MaskedMseLoss = MaskedMseLoss(contextWeight=CONTEXT_WEIGHT)
     optimizer: torch.optim.AdamW = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
 
     # 5. Boucle d'entraînement
@@ -544,8 +549,17 @@ def runTraining(
             mask = batch["mask"].to(DEVICE) # type: ignore
             targetY = batch["y"].to(DEVICE) # type: ignore
 
-            predY, context = model(onehot, mask=mask, y0=targetY[:, 0, :])
-            lossDict = criterion(predY, targetY, mask=mask)
+            predY, predContext, cTarget = model(
+                onehot, mask=mask, y0=targetY[:, 0, :], returnTeacher=True
+            ) # type: ignore
+            lossDict: dict[str, torch.Tensor] = criterion(
+                predY,
+                targetY,
+                mask=mask,
+                predContext=predContext,
+                targetContext=cTarget,
+                contextWeight=CONTEXT_WEIGHT,
+            )
             loss: torch.Tensor = lossDict["loss"]
 
             optimizer.zero_grad()
