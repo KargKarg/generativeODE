@@ -1,0 +1,29 @@
+{
+  "timestamp": "20261120_153323",
+  "seed": 42,
+  "datasetFraction": 1.0,
+  "batchSize": 128,
+  "numEpochs": 80,
+  "lr": 0.0005,
+  "weightDecay": 0.0001,
+  "pace": 5,
+  "patience": 8,
+  "evalPlSamples": 30,
+  "windowSize": 4,
+  "hiddenDim": 512,
+  "numGruLayers": 2,
+  "numProps": 6,
+  "contextDim": 512,
+  "contextLayers": 2,
+  "odeHiddenDim": 512,
+  "odeLayers": 3,
+  "useDynamicContext": true,
+  "autonomousContext": true,
+  "contextWeight": 0.5,
+  "fieldScale": 149.0,
+  "splits": {
+    "train": 19830,
+    "val": 2478,
+    "test": 2480
+  }
+}
