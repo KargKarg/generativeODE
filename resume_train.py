@@ -28,14 +28,16 @@ from train import (
 # --- CONFIGURATION DU RUN À REPRENDRE ---
 TARGET_RUN_DIR: str = "runs/run_20261120_153323"
 CHECKPOINT_NAME: str = "checkpoint_last.pt" # ou checkpoint_best.pt
-OVERRIDE_NUM_EPOCHS: int | None = None      # Optionnel: étendre le nombre d'époques total (ex: 120)
+ADDITIONAL_EPOCHS: int = 0                  # Nombre d'époques à rajouter (ex: 100 pour aller de 80 à 180)
+OVERRIDE_NUM_EPOCHS: int | None = None      # Ou total d'époques cible direct (ex: 180)
 
 def resumeTraining(
     runDir: str = TARGET_RUN_DIR,
     checkpointName: str = CHECKPOINT_NAME,
+    additionalEpochs: int = ADDITIONAL_EPOCHS,
     overrideEpochs: int | None = OVERRIDE_NUM_EPOCHS,
 ) -> str:
-    """Reprend l'entraînement interrompu à partir du dernier checkpoint sauvegardé.
+    """Reprend l'entraînement interrompu ou le prolonge de N époques supplémentaires.
 
     >>> # Usage direct: python resume_train.py
     """
@@ -52,7 +54,7 @@ def resumeTraining(
     seed: int = int(cfg.get("seed", 42)) # type: ignore
     datasetFraction: float = float(cfg.get("datasetFraction", 1.0)) # type: ignore
     batchSize: int = int(cfg.get("batchSize", 128)) # type: ignore
-    totalEpochs: int = overrideEpochs if overrideEpochs is not None else int(cfg.get("numEpochs", 80)) # type: ignore
+    baseNumEpochs: int = int(cfg.get("numEpochs", 80)) # type: ignore
     lr: float = float(cfg.get("lr", 5e-4)) # type: ignore
     weightDecay: float = float(cfg.get("weightDecay", 1e-4)) # type: ignore
     pace: int = int(cfg.get("pace", 5)) # type: ignore
@@ -112,6 +114,14 @@ def resumeTraining(
     savedEpoch: int = int(ckpt.get("epoch", 0)) # type: ignore
     startEpoch: int = savedEpoch + 1
 
+    # Calcul de l'horizon total d'époques
+    if additionalEpochs > 0:
+        totalEpochs: int = savedEpoch + additionalEpochs
+    elif overrideEpochs is not None:
+        totalEpochs = overrideEpochs
+    else:
+        totalEpochs = baseNumEpochs
+
     # Récupération du meilleur score de validation précédent
     bestCkptPath: str = os.path.join(runDir, "checkpoint_best.pt")
     bestValMse: float = float("inf")
@@ -122,7 +132,10 @@ def resumeTraining(
         bestValLoss = float(bestCkpt.get("valLoss", float("inf"))) # type: ignore
 
     print(f"Reprise à partir de l'époque {startEpoch} jusqu'à {totalEpochs} (Meilleure Val MSE précédente: {bestValMse:.4f})")
-    assert startEpoch <= totalEpochs, f"Entraînement déjà achevé à l'époque {savedEpoch}/{totalEpochs}" # Époques restantes
+    assert startEpoch <= totalEpochs, (
+        f"Entraînement déjà achevé à l'époque {savedEpoch}/{totalEpochs}. "
+        f"Pour prolonger l'entraînement, définissez ADDITIONAL_EPOCHS = 100 en haut de resume_train.py !"
+    )
 
     # 4. Optimiseur et planificateur de taux d'apprentissage
     criterion: MaskedMseLoss = MaskedMseLoss(contextWeight=contextWeight)
