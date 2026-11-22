@@ -58,7 +58,7 @@ def resumeTraining(
     lr: float = float(cfg.get("lr", 5e-4)) # type: ignore
     weightDecay: float = float(cfg.get("weightDecay", 1e-4)) # type: ignore
     pace: int = int(cfg.get("pace", 5)) # type: ignore
-    patience: int = int(cfg.get("patience", 8)) * 3 # type: ignore
+    patience: int = int(cfg.get("patience", 8)) # type: ignore
     evalPlSamples: int = int(cfg.get("evalPlSamples", 30)) # type: ignore
     windowSize: int = int(cfg.get("windowSize", W)) # type: ignore
     hiddenDim: int = int(cfg.get("hiddenDim", 512)) # type: ignore
