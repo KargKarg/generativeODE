@@ -41,6 +41,16 @@ from genode.models import GruEncoder, PropertyHead, ContextEncoder, ParameterDec
 from genode.loader import ProteinDataset, collateProteinBatch, createProteinDataLoader, denormalizeProperties
 from genode.solver import rescaleTrajectory, solveSequencePl
 from genode.losses import MaskedMseLoss, TrajectoryLoss
+from genode.evaluation import (
+    encodeSequencesOneHot,
+    plotPartialContextPredVsTrue,
+    generateFastaSequences,
+    plotPcaSequenceComparison,
+    plotPropertyAndSequenceDistributions,
+    evaluateLogisticDiscrimination,
+    evaluateBlastHomology,
+    runFullPostTrainingAnalysis,
+)
 
 __all__: list[str] = [
     "SEED",
@@ -93,4 +103,12 @@ __all__: list[str] = [
     "solveSequencePl",
     "MaskedMseLoss",
     "TrajectoryLoss",
+    "encodeSequencesOneHot",
+    "plotPartialContextPredVsTrue",
+    "generateFastaSequences",
+    "plotPcaSequenceComparison",
+    "plotPropertyAndSequenceDistributions",
+    "evaluateLogisticDiscrimination",
+    "evaluateBlastHomology",
+    "runFullPostTrainingAnalysis",
 ]

@@ -660,21 +660,13 @@ def runTraining(
 
     plotTrainingHistory(history, plotsDir)
 
-    # 8. Génération des schémas Pred vs True (un fichier par dataset)
-    print("Génération des schémas Pred vs True (Train, Val, Test)...")
-    plotPredVsTrueDataset(model, trainLoader, "Train", os.path.join(plotsDir, "pred_vs_true_train.png"), DEVICE)
-    plotPredVsTrueDataset(model, valLoader, "Val", os.path.join(plotsDir, "pred_vs_true_val.png"), DEVICE)
-    plotPredVsTrueDataset(model, testLoader, "Test", os.path.join(plotsDir, "pred_vs_true_test.png"), DEVICE)
-    print(f"Schémas enregistrés dans {plotsDir}/ : pred_vs_true_train.png, pred_vs_true_val.png, pred_vs_true_test.png")
-
-    # 9. Génération des exemples de trajectoires prédites (1 seule protéine distincte par plot)
+    # 8. Génération des exemples de trajectoires prédites (1 seule protéine distincte par plot)
     print("Génération des exemples de trajectoires prédites (1 protéine par plot)...")
     plotTrajectorySamplesDataset(model, trainLoader, "Train", os.path.join(plotsDir, "trajectory_samples_train.png"), DEVICE, sampleIndex=0)
     plotTrajectorySamplesDataset(model, valLoader, "Val", os.path.join(plotsDir, "trajectory_samples_val.png"), DEVICE, sampleIndex=1)
     plotTrajectorySamplesDataset(model, testLoader, "Test", os.path.join(plotsDir, "trajectory_samples_test.png"), DEVICE, sampleIndex=2)
-    print(f"Trajectoires enregistrées dans {plotsDir}/ : trajectory_samples_train.png, trajectory_samples_val.png, trajectory_samples_test.png")
 
-    # 10. Évaluation et graphique de reconstruction PL sur les trois partitions
+    # 9. Évaluation et graphique de reconstruction PL sur les trois partitions
     print("Évaluation de la reconstruction PL sur Train, Val et Test...")
     accTrain: list[float] = computeReconstructionAccuracies(model, trainLoader, DEVICE, maxSamples=evalPlSamples)
     accVal: list[float] = computeReconstructionAccuracies(model, valLoader, DEVICE, maxSamples=evalPlSamples)
@@ -683,6 +675,20 @@ def runTraining(
     reconAccPath: str = os.path.join(plotsDir, "reconstruction_accuracy.png")
     plotReconstructionAccuracy(accTrain, accVal, accTest, reconAccPath)
     print(f"Graphique d'accuracy sauvegardé: {reconAccPath}")
+    print(f"  Reconstruction -> Train: {np.mean(accTrain):.1f}% | Val: {np.mean(accVal):.1f}% | Test: {np.mean(accTest):.1f}%")
+
+    # 10. Suite complète d'évaluation post-entraînement et génération (100, 75, 50, 25%, PCA, KS, Classifieur, BLASTp)
+    print("Exécution de la suite complète d'évaluation post-entraînement et de génération...")
+    runFullPostTrainingAnalysis(
+        model=model,
+        trainLoader=trainLoader,
+        valLoader=valLoader,
+        testLoader=testLoader,
+        runDir=currentRunDir,
+        device=DEVICE,
+        naturalFastaPath=dataPath,
+        numGenerated=evalPlSamples,
+    )
     print(f"  Reconstruction -> Train: {np.mean(accTrain):.1f}% | Val: {np.mean(accVal):.1f}% | Test: {np.mean(accTest):.1f}%")
 
     # Mise à jour du summary.json avec les accuracies de reconstruction

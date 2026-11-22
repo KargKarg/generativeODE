@@ -124,5 +124,14 @@ class TestDataLoader(unittest.TestCase):
         resUnmasked["loss"].backward()
         assert pred.grad is not None, "Gradients requis sur pred" # Flux gradients
 
+    def testEncodeSequencesOneHot(self) -> None:
+        from genode import encodeSequencesOneHot
+        seqs: list[str] = ["ACDE", "GHIK"]
+        targetLen: int = 10
+        onehotMat = encodeSequencesOneHot(seqs, targetLen=targetLen)
+        assert onehotMat.shape == (2, targetLen * 20), f"Shape attendue (2, {targetLen*20}), obtenu {onehotMat.shape}" # Dimension one-hot
+        assert int(onehotMat[0].sum()) == 4, "4 résidus encodés pour seqs[0]" # Somme résidus 0
+        assert int(onehotMat[1].sum()) == 4, "4 résidus encodés pour seqs[1]" # Somme résidus 1
+
 if __name__ == "__main__":
     unittest.main()

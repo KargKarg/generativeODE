@@ -27,3 +27,4 @@ texput.log
 env/
 venv/
 .gemini/
+runs/blastdb/

@@ -28,7 +28,7 @@ from train import (
 # --- CONFIGURATION DU RUN À REPRENDRE ---
 TARGET_RUN_DIR: str = "runs/run_20261120_153323"
 CHECKPOINT_NAME: str = "checkpoint_last.pt" # ou checkpoint_best.pt
-ADDITIONAL_EPOCHS: int = 0                  # Nombre d'époques à rajouter (ex: 100 pour aller de 80 à 180)
+ADDITIONAL_EPOCHS: int = 100                  # Nombre d'époques à rajouter (ex: 100 pour aller de 80 à 180)
 OVERRIDE_NUM_EPOCHS: int | None = None      # Ou total d'époques cible direct (ex: 180)
 
 def resumeTraining(
@@ -58,7 +58,7 @@ def resumeTraining(
     lr: float = float(cfg.get("lr", 5e-4)) # type: ignore
     weightDecay: float = float(cfg.get("weightDecay", 1e-4)) # type: ignore
     pace: int = int(cfg.get("pace", 5)) # type: ignore
-    patience: int = int(cfg.get("patience", 8)) # type: ignore
+    patience: int = int(cfg.get("patience", 8)) * 3 # type: ignore
     evalPlSamples: int = int(cfg.get("evalPlSamples", 30)) # type: ignore
     windowSize: int = int(cfg.get("windowSize", W)) # type: ignore
     hiddenDim: int = int(cfg.get("hiddenDim", 512)) # type: ignore
@@ -259,19 +259,13 @@ def resumeTraining(
     with open(summaryPath, "w", encoding="utf-8") as f:
         json.dump(summaryData, f, indent=2)
 
-    # 8. Génération des graphiques Pred vs True
-    print("Génération des graphiques de régression (Pred vs True)...")
-    plotPredVsTrueDataset(model, trainLoader, "Train", os.path.join(plotsDir, "pred_vs_true_train.png"), DEVICE)
-    plotPredVsTrueDataset(model, valLoader, "Val", os.path.join(plotsDir, "pred_vs_true_val.png"), DEVICE)
-    plotPredVsTrueDataset(model, testLoader, "Test", os.path.join(plotsDir, "pred_vs_true_test.png"), DEVICE)
-
-    # 9. Génération des exemples de trajectoires prédites
+    # 8. Génération des exemples de trajectoires prédites
     print("Génération des exemples de trajectoires prédites (1 protéine par plot)...")
     plotTrajectorySamplesDataset(model, trainLoader, "Train", os.path.join(plotsDir, "trajectory_samples_train.png"), DEVICE, sampleIndex=0)
     plotTrajectorySamplesDataset(model, valLoader, "Val", os.path.join(plotsDir, "trajectory_samples_val.png"), DEVICE, sampleIndex=1)
     plotTrajectorySamplesDataset(model, testLoader, "Test", os.path.join(plotsDir, "trajectory_samples_test.png"), DEVICE, sampleIndex=2)
 
-    # 10. Évaluation et graphique de reconstruction PL sur les trois partitions
+    # 9. Évaluation et graphique de reconstruction PL sur les trois partitions
     print("Évaluation de la reconstruction PL sur Train, Val et Test...")
     accTrain: list[float] = computeReconstructionAccuracies(model, trainLoader, DEVICE, maxSamples=evalPlSamples)
     accVal: list[float] = computeReconstructionAccuracies(model, valLoader, DEVICE, maxSamples=evalPlSamples)
@@ -291,6 +285,20 @@ def resumeTraining(
     }
     with open(summaryPath, "w", encoding="utf-8") as f:
         json.dump(summaryData, f, indent=2)
+
+    # 10. Suite complète d'évaluation post-entraînement et génération (100, 75, 50, 25%, PCA, KS, Classifieur, BLASTp)
+    print("Exécution de la suite complète d'évaluation post-entraînement et de génération...")
+    from genode import runFullPostTrainingAnalysis
+    runFullPostTrainingAnalysis(
+        model=model,
+        trainLoader=trainLoader,
+        valLoader=valLoader,
+        testLoader=testLoader,
+        runDir=runDir,
+        device=DEVICE,
+        naturalFastaPath=DATA_PATH,
+        numGenerated=evalPlSamples,
+    )
 
     print(f"--- Fin de la reprise. Résultats archivés dans {runDir} ---")
     return runDir

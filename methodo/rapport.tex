@@ -562,6 +562,18 @@ La figure~\ref{fig:drift_accuracy} présente le taux d'identité exacte (\%) de 
 \label{fig:drift_accuracy}
 \end{figure}
 
+\subsection{Suite d'Évaluation Post-Entraînement et Génération De Novo}
+Pour caractériser rigoureusement la qualité des séquences produites, un pipeline d'évaluation multidimensionnel a été mis en œuvre :
+\begin{enumerate}
+    \item \textbf{Extrapolation par contexte partiel (100\%, 75\%, 50\%, 25\%)} : le modèle est alimenté avec seulement $K\%$ des résidus initiaux, forçant l'intégration autonome de l'Augmented ODE à prédire les propriétés sur la zone non observée. Les graphiques \texttt{pred\_vs\_true\_\{DS\}\_\{pct\}.png} distinguent visuellement les zones observées (bleu) et extrapolées (orange) avec leurs métriques $r$ et MSE respectives.
+    \item \textbf{Génération De Novo par mélange gaussien (GMM)} : une modélisation par mélange de gaussiennes (\textit{Gaussian Mixture Model}) est ajustée sur les germes latents $\mathbf{z}_0 = [\mathbf{y}_0, \mathbf{c}_0]$ de la famille. L'échantillonnage de ces densités produit des protéines inédites exportées au format FASTA (\texttt{gmm\_*.fasta}).
+    \item \textbf{Superposition en espace PCA} : projection conjointe en composantes principales des séquences naturelles et des 8 variantes générées, avec tracé des barycentres et des ellipses de dispersion $1\sigma$.
+    \item \textbf{Distributions de propriétés physico-chimiques et tests KS} : comparaison des moyennes de population pour les 6 descripteurs, enrichie des statistiques du test bilatéral de Kolmogorov-Smirnov ($D$ et p-value).
+    \item \textbf{Autocorrélation temporelle et profils de conservation} : mesure de la mémoire spatiale $R(\text{lag})$ et matrices de fréquences relatives des 20 acides aminés par position avec divergence de Jensen-Shannon.
+    \item \textbf{Discrimination par régression logistique linéaire} : mesure de l'indiscernabilité des séquences (Accuracy et ROC-AUC). Une précision tendant vers $50\%$ indique une grammaire peptidique impossible à distinguer des protéines naturelles.
+    \item \textbf{Viabilité biologique par requêtes BLASTp} : alignement automatique contre la base locale des séquences naturelles et analyse de la distribution des $e$-values ($-\log_{10}(e)$), confirmant la significativité fonctionnelle des candidats générés.
+\end{enumerate}
+
 \section{Discussion, Perspectives et Travaux Futurs}
 
 \subsection{Génération de novo inconditionnelle et Flow Matching}
