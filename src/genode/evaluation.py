@@ -643,10 +643,12 @@ def evaluateBlastHomology(
         if not os.path.isfile(path):
             continue
 
+        numThreads: str = str(os.cpu_count() or 4)
         cmdBlast = [
             "blastp", "-query", path, "-db", dbPrefix,
             "-outfmt", "6 qseqid sseqid evalue bitscore pident length",
-            "-max_target_seqs", "1"
+            "-max_target_seqs", "1",
+            "-num_threads", numThreads,
         ]
         res = subprocess.run(cmdBlast, capture_output=True, text=True)
         evalues: list[float] = []
