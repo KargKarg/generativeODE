@@ -1,0 +1,21 @@
+{ 
+    "context": {
+        "fileName": [".gemini/GEMINI.md", "GEMINI.md"]
+    },                                                                                                                                                                                           
+    "modelConfigs": {                                                                                                                                                                           
+    "overrides": [                                                                                                                                                                            
+        {                                                                                                                                                                                       
+        "match": {                                                                                                                                                                            
+            "model": "gemini-3.8-flash"                                                                                                                                                         
+        },                                                                                                                                                                                    
+        "modelConfig": {                                                                                                                                                                      
+            "generateContentConfig": {                                                                                                                                                          
+            "thinkingConfig": {                                                                                                                                                               
+                "thinkingLevel": "HIGH"                                                                                                                                                         
+            }                                                                                                                                                                                 
+            }                                                                                                                                                                                   
+        }                                                                                                                                                                                     
+        }                                                                                                                                                                                       
+    ]                                                                                                                                                                                         
+    }                                                                                                                                                                                           
+}
