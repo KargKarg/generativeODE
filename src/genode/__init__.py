@@ -41,8 +41,16 @@ from genode.models import GruEncoder, PropertyHead, ContextEncoder, ParameterDec
 from genode.loader import ProteinDataset, collateProteinBatch, createProteinDataLoader, denormalizeProperties
 from genode.solver import rescaleTrajectory, solveSequencePl
 from genode.losses import MaskedMseLoss, TrajectoryLoss
+from genode.metrics import (
+    computeEsmPseudoPerplexity,
+    computeNearestIdentity,
+    computeSequenceEntropy,
+    countSequenceClusters,
+    evaluateSotaMetrics,
+)
 from genode.evaluation import (
     encodeSequencesOneHot,
+    writeFasta,
     plotPartialContextPredVsTrue,
     generateFastaSequences,
     plotPcaSequenceComparison,
@@ -110,5 +118,11 @@ __all__: list[str] = [
     "plotPropertyAndSequenceDistributions",
     "evaluateLogisticDiscrimination",
     "evaluateBlastHomology",
+    "writeFasta",
+    "computeNearestIdentity",
+    "countSequenceClusters",
+    "computeSequenceEntropy",
+    "computeEsmPseudoPerplexity",
+    "evaluateSotaMetrics",
     "runFullPostTrainingAnalysis",
 ]

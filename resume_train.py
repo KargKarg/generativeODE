@@ -15,14 +15,19 @@ from genode import (
 from train import (
     CLIP_GRAD_NORM,
     DATA_PATH,
+    MILP_TIME_LIMIT_FINAL,
+    MILP_TIME_LIMIT_PACE,
     computeReconstructionAccuracies,
     evaluateModel,
+    loadHistory,
     plotPredVsTrueDataset,
     plotReconstructionAccuracy,
     plotTrainingHistory,
     plotTrajectorySamplesDataset,
+    saveHistory,
     setGlobalSeed,
     splitSequences,
+    updateRunConfig,
 )
 
 # --- CONFIGURATION DU RUN À REPRENDRE ---
@@ -150,15 +155,16 @@ def resumeTraining(
     optimizer.zero_grad()
 
     patienceCounter: int = 0
-    history: dict[str, list[float]] = {
-        "trainEpochs": [],
-        "trainLoss": [],
-        "trainMse": [],
-        "paceEpochs": [savedEpoch] if savedEpoch > 0 else [],
-        "valLoss": [float(ckpt.get("valLoss", 0.0))] if savedEpoch > 0 else [], # type: ignore
-        "valMse": [bestValMse] if savedEpoch > 0 and bestValMse < float("inf") else [],
-        "valAccuracy": [float(ckpt.get("valAcc", 0.0))] if savedEpoch > 0 else [], # type: ignore
-    }
+    # Historique archivé: la reprise prolonge les courbes au lieu de les tronquer à l'époque de reprise
+    history: dict[str, list[float]] = loadHistory(runDir)
+    if not history["paceEpochs"] and savedEpoch > 0:
+        history["paceEpochs"] = [savedEpoch]
+        history["valLoss"] = [float(ckpt.get("valLoss", 0.0))] # type: ignore
+        history["valMse"] = [bestValMse] if bestValMse < float("inf") else [0.0]
+        history["valAccuracy"] = [float(ckpt.get("valAcc", 0.0))] # type: ignore
+
+    # Métadonnées du run alignées sur l'horizon réellement atteint
+    updateRunConfig(runDir, {"numEpochs": totalEpochs, "resumedFromEpoch": savedEpoch, "milpTimeLimitFinal": MILP_TIME_LIMIT_FINAL})
 
     # 5. Boucle d'entraînement résiduelle
     for epoch in range(startEpoch, totalEpochs + 1):
@@ -207,7 +213,7 @@ def resumeTraining(
 
         # 6. Évaluation à chaque multiple de 'PACE'
         if epoch % pace == 0 or epoch == totalEpochs:
-            vLoss, vMse, vAcc = evaluateModel(model, valLoader, criterion, DEVICE, numPlSamples=evalPlSamples)
+            vLoss, vMse, vAcc = evaluateModel(model, valLoader, criterion, DEVICE, numPlSamples=evalPlSamples, timeLimit=MILP_TIME_LIMIT_PACE)
             history["paceEpochs"].append(epoch)
             history["valLoss"].append(vLoss)
             history["valMse"].append(vMse)
@@ -235,6 +241,7 @@ def resumeTraining(
                     break
 
             plotTrainingHistory(history, plotsDir)
+            saveHistory(runDir, history)
 
     # 7. Évaluation finale sur l'ensemble de Test
     print("--- Évaluation finale du meilleur modèle sur le Test Set ---")
@@ -244,7 +251,8 @@ def resumeTraining(
         model.load_state_dict(ckptBest["modelState"]) # type: ignore
         print(f"Poids optimaux chargés depuis {bestPath} (Époque {ckptBest.get('epoch')})")
 
-    tLoss, tMse, tAcc = evaluateModel(model, testLoader, criterion, DEVICE, numPlSamples=evalPlSamples)
+    saveHistory(runDir, history)
+    tLoss, tMse, tAcc = evaluateModel(model, testLoader, criterion, DEVICE, numPlSamples=evalPlSamples, timeLimit=MILP_TIME_LIMIT_FINAL)
     print(f"Test Set -> Loss: {tLoss:.4f} | MSE: {tMse:.4f} | PL Accuracy: {tAcc:.1f}%")
 
     # Enregistrement du rapport récapitulatif JSON
@@ -296,8 +304,9 @@ def resumeTraining(
         testLoader=testLoader,
         runDir=runDir,
         device=DEVICE,
-        naturalFastaPath=DATA_PATH,
+        referenceSeqs=trainSeqs,
         numGenerated=evalPlSamples,
+        timeLimit=MILP_TIME_LIMIT_FINAL,
     )
 
     print(f"--- Fin de la reprise. Résultats archivés dans {runDir} ---")

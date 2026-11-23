@@ -33,6 +33,12 @@ PACE: int = 5                  # Évaluation périodique toutes les 5 époques
 PATIENCE: int = 8             # Early stopping après 8 paliers sans amélioration (40 époques)
 EVAL_PL_SAMPLES: int = 30     # Échantillons résolus par PL (MILP HiGHS)
 
+# Budget du solveur MILP par séquence [methodo/rapport.pdf, sect. Résolution Inverse]
+# Mesuré sur trajectoires bruitées à MSE 0,0577 : 2 s -> 66,0 % d'identité, 20 s -> 73,2 %.
+# L'enrichissement parasite en isoleucine (24,7 % -> 13,9 %) est un artefact de suboptimalité.
+MILP_TIME_LIMIT_PACE: float = 5.0   # Évaluations périodiques: budget réduit pour la vitesse
+MILP_TIME_LIMIT_FINAL: float = 20.0 # Évaluations finales et génération: budget de convergence
+
 # Dimensions & Architecture (Augmented Neural ODE)
 INPUT_DIM: int = 20
 EMBED_DIM: int = 64           # Projection d'embedding des acides aminés (résolution du goulot d'étranglement)
@@ -55,6 +61,7 @@ CONTEXT_WEIGHT: float = 0.5        # Poids de supervision de la trajectoire late
 FIELD_SCALE: float = float(NUM_ODE_STEPS - 1)  # dy/dt vaut (T-1) fois l'écart entre pas consécutifs
 
 # Ratios de découpage
+DEDUPLICATE: bool = True      # Dédoublonnage exact avant split: 24 788 -> 18 188 séquences
 DATASET_FRACTION: float = 1.0 # 100% du jeu de données (24 788 séquences)
 TRAIN_RATIO: float = 0.8
 VAL_RATIO: float = 0.1
@@ -81,6 +88,42 @@ def saveRunConfig(runPath: str, configDict: dict[str, object]) -> None:
     configFilePath: str = os.path.join(runPath, "config.json")
     with open(configFilePath, "w", encoding="utf-8") as handle:
         json.dump(configDict, handle, indent=2)
+
+def updateRunConfig(runPath: str, updates: dict[str, object]) -> dict[str, object]:
+    """Fusionne des clés dans config.json pour qu'un run prolongé reste descriptible par ses métadonnées.
+
+    >>> cfg = updateRunConfig("runs/test", {"numEpochs": 255})
+    """
+    configFilePath: str = os.path.join(runPath, "config.json")
+    assert os.path.isfile(configFilePath), f"config.json introuvable: {configFilePath}" # Validation config
+    with open(configFilePath, "r", encoding="utf-8") as handle:
+        cfg: dict[str, object] = json.load(handle)
+    cfg.update(updates)
+    with open(configFilePath, "w", encoding="utf-8") as handle:
+        json.dump(cfg, handle, indent=2)
+    return cfg
+
+def saveHistory(runPath: str, history: dict[str, list[float]]) -> None:
+    """Persiste l'historique d'entraînement pour qu'une reprise ne perde pas les époques antérieures.
+
+    >>> saveHistory("runs/test", {"trainEpochs": [1], "trainLoss": [0.5]})
+    """
+    assert os.path.isdir(runPath), f"Dossier introuvable: {runPath}" # Validation dossier
+    with open(os.path.join(runPath, "history.json"), "w", encoding="utf-8") as handle:
+        json.dump(history, handle, indent=2)
+
+def loadHistory(runPath: str) -> dict[str, list[float]]:
+    """Recharge l'historique archivé, ou renvoie un historique vide si le run n'en a pas encore.
+
+    >>> hist = loadHistory("runs/test")
+    """
+    historyPath: str = os.path.join(runPath, "history.json")
+    empty: dict[str, list[float]] = {k: [] for k in ("trainEpochs", "trainLoss", "trainMse", "paceEpochs", "valLoss", "valMse", "valAccuracy")}
+    if not os.path.isfile(historyPath):
+        return empty
+    with open(historyPath, "r", encoding="utf-8") as handle:
+        stored: dict[str, list[float]] = json.load(handle)
+    return {k: list(stored.get(k, [])) for k in empty}
 
 def plotTrainingHistory(history: dict[str, list[float]], plotsDir: str) -> None:
     """Génère les courbes d'évolution des pertes et de l'accuracy au fil des époques.
@@ -296,6 +339,7 @@ def computeReconstructionAccuracies(
     loader: DataLoader,
     device: torch.device,
     maxSamples: int = 20,
+    timeLimit: float = MILP_TIME_LIMIT_FINAL,
 ) -> list[float]:
     """Calcule l'accuracy de reconstruction PL (%) à partir de la trajectoire intégrée par l'ODE.
 
@@ -318,6 +362,7 @@ def computeReconstructionAccuracies(
                 mask=mask[:needed],
                 isNormalized=True,
                 coupled=True,
+                timeLimit=timeLimit,
             )
             for i in range(needed):
                 realSeq: str = seqs[i]
@@ -377,6 +422,7 @@ def evaluateModel(
     criterion: nn.Module,
     device: torch.device,
     numPlSamples: int = EVAL_PL_SAMPLES,
+    timeLimit: float = MILP_TIME_LIMIT_PACE,
 ) -> tuple[float, float, float]:
     """Évalue les pertes de validation (MSE) et calcule l'accuracy de déconvolution PL sur les séquences.
 
@@ -410,6 +456,7 @@ def evaluateModel(
                     mask=mask[:needed],
                     isNormalized=True,
                     coupled=True,
+                    timeLimit=timeLimit,
                 )
                 for i in range(needed):
                     realSeq: str = seqs[i]
@@ -431,13 +478,19 @@ def splitSequences(
     testRatio: float = TEST_RATIO,
     fraction: float = 1.0,
     maxSeqs: int | None = None,
+    deduplicate: bool = DEDUPLICATE,
 ) -> tuple[list[str], list[str], list[str]]:
     """Découpe la liste de séquences en train, val et test de manière reproductible.
+
+    La déduplication précède le tirage: le FASTA brut contient 26,6 % de doublons exacts
+    (un réplicat à 377 copies), qui placeraient 34,9 % des instances de test à l'identique
+    dans le train et gonfleraient mécaniquement l'accuracy de reconstruction.
 
     >>> trainS, valS, testS = splitSequences(["A", "C", "D", "E"], trainRatio=0.5, valRatio=0.25, testRatio=0.25)
     """
     assert len(allSeqs) > 0, "allSeqs ne peut pas être vide" # Validation non vide
-    seqs: list[str] = list(allSeqs)
+    # Dédoublonnage déterministe: dict.fromkeys conserve l'ordre d'apparition avant mélange
+    seqs: list[str] = list(dict.fromkeys(allSeqs)) if deduplicate else list(allSeqs)
     random.shuffle(seqs)
     if fraction < 1.0:
         seqs = seqs[:max(1, int(len(seqs) * fraction))]
@@ -634,8 +687,9 @@ def runTraining(
                     print("  [!] Early stopping déclenché !")
                     break
 
-            # Actualisation des graphiques
+            # Actualisation des graphiques et persistance de l'historique
             plotTrainingHistory(history, plotsDir)
+            saveHistory(currentRunDir, history)
 
     # 7. Évaluation finale sur l'ensemble de Test
     bestModelPath: str = os.path.join(currentRunDir, "checkpoint_best.pt")
@@ -644,7 +698,7 @@ def runTraining(
         model.load_state_dict(checkpoint["modelState"]) # type: ignore
         print(f"Meilleur modèle rechargé pour évaluation sur Test (Époque {checkpoint['epoch']})")
 
-    tLoss, tMse, tAcc = evaluateModel(model, testLoader, criterion, DEVICE, numPlSamples=evalPlSamples)
+    tLoss, tMse, tAcc = evaluateModel(model, testLoader, criterion, DEVICE, numPlSamples=evalPlSamples, timeLimit=MILP_TIME_LIMIT_FINAL)
     print(f"=== TEST SET FINAL === Loss/MSE: {tMse:.4f} | PL Accuracy: {tAcc:.1f}%")
 
     # Rapport final écrit dans le run
@@ -659,6 +713,7 @@ def runTraining(
         }, f, indent=2)
 
     plotTrainingHistory(history, plotsDir)
+    saveHistory(currentRunDir, history)
 
     # 8. Génération des exemples de trajectoires prédites (1 seule protéine distincte par plot)
     print("Génération des exemples de trajectoires prédites (1 protéine par plot)...")
@@ -686,8 +741,9 @@ def runTraining(
         testLoader=testLoader,
         runDir=currentRunDir,
         device=DEVICE,
-        naturalFastaPath=dataPath,
+        referenceSeqs=trainSeqs,
         numGenerated=evalPlSamples,
+        timeLimit=MILP_TIME_LIMIT_FINAL,
     )
     print(f"  Reconstruction -> Train: {np.mean(accTrain):.1f}% | Val: {np.mean(accVal):.1f}% | Test: {np.mean(accTest):.1f}%")
 

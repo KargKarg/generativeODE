@@ -17,6 +17,7 @@ from torch.utils.data import DataLoader
 
 from genode.config import AA_ORDER, AA_PROPERTIES, PROPERTY_NAMES, W
 from genode.eda import loadFasta
+from genode.metrics import evaluateSotaMetrics
 from genode.solver import rescaleTrajectory, solveSequencePl
 
 # Palette graphique harmonisée
@@ -620,20 +621,39 @@ def evaluateLogisticDiscrimination(
     plt.close(fig)
     return scores
 
+def writeFasta(seqs: list[str], outPath: str, prefix: str = "ref") -> str:
+    """Sérialise une liste de séquences en FASTA, pour isoler une base de référence sans fuite de test.
+
+    >>> path = writeFasta(["ACDE"], "runs/test/ref.fasta")
+    """
+    assert len(seqs) > 0, "seqs ne peut pas être vide" # Séquences non vides
+    with open(outPath, "w", encoding="utf-8") as handle:
+        for idx, s in enumerate(seqs):
+            handle.write(f">{prefix}_{idx}\n{s}\n")
+    return outPath
+
 def evaluateBlastHomology(
-    naturalFastaPath: str,
+    referenceSeqs: list[str],
     genFastaMap: dict[str, str],
     plotsDir: str,
 ) -> dict[str, dict[str, float]]:
-    """Crée la base BLAST locale, interroge blastp et trace les distributions des e-values."""
-    assert os.path.isfile(naturalFastaPath), f"Fichier FASTA naturel introuvable: {naturalFastaPath}" # Validation fasta
+    """Aligne le généré contre une base bâtie sur les seules séquences de référence (train).
+
+    La base exclut les séquences de test servant de germes: sans cela, une reconstruction
+    s'auto-apparie à son original et la significativité mesurée est circulaire.
+    """
+    assert len(referenceSeqs) > 0, "referenceSeqs requises pour bâtir la base" # Base non vide
+    if shutil.which("blastp") is None or shutil.which("makeblastdb") is None:
+        print("  [!] BLAST+ absent du PATH: étape d'homologie ignorée (installer ncbi-blast+).")
+        return {}
     blastDbDir: str = os.path.join(plotsDir, "blastdb")
     os.makedirs(blastDbDir, exist_ok=True)
-    dbPrefix: str = os.path.join(blastDbDir, "natural_db")
+    dbPrefix: str = os.path.join(blastDbDir, "reference_db")
+    refFasta: str = writeFasta(referenceSeqs, os.path.join(blastDbDir, "reference.fasta"), prefix="train")
 
-    # 1. Construction de la base BLAST si inexistante
+    # 1. Construction de la base BLAST restreinte à la partition de référence
     if not os.path.isfile(f"{dbPrefix}.phr"):
-        cmdDb = ["makeblastdb", "-in", naturalFastaPath, "-dbtype", "prot", "-out", dbPrefix]
+        cmdDb = ["makeblastdb", "-in", refFasta, "-dbtype", "prot", "-out", dbPrefix]
         subprocess.run(cmdDb, capture_output=True, check=True)
 
     evalueResults: dict[str, list[float]] = {}
@@ -648,19 +668,21 @@ def evaluateBlastHomology(
             "blastp", "-query", path, "-db", dbPrefix,
             "-outfmt", "6 qseqid sseqid evalue bitscore pident length",
             "-max_target_seqs", "1",
+            "-max_hsps", "1", # Une ligne par requête: sans quoi les HSP multiples biaisent les moyennes
             "-num_threads", numThreads,
         ]
         res = subprocess.run(cmdBlast, capture_output=True, text=True)
         evalues: list[float] = []
+        pidents: list[float] = []
 
         for line in res.stdout.strip().split("\n"):
             if not line:
                 continue
             parts = line.split("\t")
-            if len(parts) >= 3:
+            if len(parts) >= 5:
                 try:
-                    ev = float(parts[2])
-                    evalues.append(ev)
+                    evalues.append(float(parts[2]))
+                    pidents.append(float(parts[4])) # Identité au plus proche voisin naturel
                 except ValueError:
                     continue
 
@@ -672,6 +694,9 @@ def evaluateBlastHomology(
             "medianEvalue": float(np.median(evalues)) if evalues else 1.0,
             "meanMinusLog10": float(np.mean(logEvals)),
             "percentSignificant": sigHits,
+            "medianNearestIdentity": float(np.median(pidents)) if pidents else 0.0,
+            "maxNearestIdentity": float(np.max(pidents)) if pidents else 0.0,
+            "percentQueriesWithHit": float(len(evalues)) / max(1, len(loadFasta(path))) * 100.0,
         }
 
     # Tracé des distributions des e-values (-log10)
@@ -711,20 +736,25 @@ def runFullPostTrainingAnalysis(
     testLoader: DataLoader,
     runDir: str,
     device: torch.device,
-    naturalFastaPath: str = "data/sequences.fasta",
+    referenceSeqs: list[str],
     numGenerated: int = 500,
-    timeLimit: float = 2.0,
+    timeLimit: float = 20.0,
 ) -> dict[str, object]:
-    """Exécute l'intégralité de la suite post-entraînement et enregistre les figures et FASTA."""
+    """Exécute l'intégralité de la suite post-entraînement et enregistre les figures et FASTA.
+
+    referenceSeqs est la partition d'entraînement: toute comparaison au « naturel » l'utilise,
+    afin qu'aucune séquence de test ayant servi de germe ne figure dans la référence.
+    """
+    assert len(referenceSeqs) > 0, "referenceSeqs (partition train) requises" # Référence non vide
     plotsDir: str = os.path.join(runDir, "plots")
     genDir: str = os.path.join(runDir, "generated")
     os.makedirs(plotsDir, exist_ok=True)
     os.makedirs(genDir, exist_ok=True)
 
-    naturalSeqs: list[str] = loadFasta(naturalFastaPath)
+    naturalSeqs: list[str] = referenceSeqs
 
     # 1. Graphiques Pred vs True avec contexte partiel (100, 75, 50, 25%)
-    print("[1/6] Génération des graphiques Pred vs True multi-contextes (100, 75, 50, 25%)...")
+    print("[1/7] Génération des graphiques Pred vs True multi-contextes (100, 75, 50, 25%)...")
     loaders = [("train", trainLoader), ("val", valLoader), ("test", testLoader)]
     for dName, dLoader in loaders:
         for pct in PERCENTAGES:
@@ -732,28 +762,32 @@ def runFullPostTrainingAnalysis(
             plotPartialContextPredVsTrue(model, dLoader, dName.capitalize(), outPath, device, contextPercent=pct)
 
     # 2. Génération des séquences FASTA (forward_X et gmm_X)
-    print(f"[2/6] Génération des séquences FASTA ({numGenerated} par classe dans {genDir}/)...")
+    print(f"[2/7] Génération des séquences FASTA ({numGenerated} par classe dans {genDir}/)...")
     genFastaMap: dict[str, str] = generateFastaSequences(
         model, testLoader, genDir, device, numSequences=numGenerated, timeLimit=timeLimit
     )
 
     # 3. Superposition en espace PCA des séquences
-    print("[3/6] Projection et superposition en espace PCA...")
+    print("[3/7] Projection et superposition en espace PCA...")
     pcaPath: str = os.path.join(plotsDir, "pca_sequences_comparison.png")
     plotPcaSequenceComparison(naturalSeqs, genFastaMap, pcaPath)
 
     # 4. Distributions des propriétés, autocorrélation et fréquences AA
-    print("[4/6] Analyse des propriétés physico-chimiques (KS test), autocorrélation et logos AA...")
+    print("[4/7] Analyse des propriétés physico-chimiques (KS test), autocorrélation et logos AA...")
     plotPropertyAndSequenceDistributions(naturalSeqs, genFastaMap, plotsDir)
 
     # 5. Discrimination par Régression Logistique
-    print("[5/6] Évaluation de l'indiscernabilité par classifieur logistique...")
+    print("[5/7] Évaluation de l'indiscernabilité par classifieur logistique...")
     clfPath: str = os.path.join(plotsDir, "classifier_discrimination_accuracy.png")
     clfScores = evaluateLogisticDiscrimination(naturalSeqs, genFastaMap, clfPath)
 
     # 6. Évaluation de l'homologie biologique par BLASTp
-    print("[6/6] Analyse de l'homologie biologique par requêtes BLASTp...")
-    blastStats = evaluateBlastHomology(naturalFastaPath, genFastaMap, plotsDir)
+    print("[6/7] Analyse de l'homologie biologique par requêtes BLASTp (base = train seul)...")
+    blastStats = evaluateBlastHomology(referenceSeqs, genFastaMap, plotsDir)
+
+    # 7. Métriques de validation standard: nouveauté, diversité, plausibilité pLM
+    print("[7/7] Métriques de validation standard (nouveauté, diversité, pseudo-perplexité ESM-2)...")
+    sotaStats = evaluateSotaMetrics(referenceSeqs, genFastaMap, plotsDir)
 
     # Mise à jour du summary.json
     summaryPath: str = os.path.join(runDir, "summary.json")
@@ -764,6 +798,9 @@ def runFullPostTrainingAnalysis(
 
     summaryData["classificationAccuracy"] = {k: v["accuracy"] for k, v in clfScores.items()}
     summaryData["blastSignificancePercent"] = {k: v["percentSignificant"] for k, v in blastStats.items()}
+    summaryData["blastNearestIdentityMedian"] = {k: v["medianNearestIdentity"] for k, v in blastStats.items()}
+    summaryData["sotaMetrics"] = sotaStats
+    summaryData["milpTimeLimit"] = timeLimit
 
     with open(summaryPath, "w", encoding="utf-8") as f:
         json.dump(summaryData, f, indent=2)

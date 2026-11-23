@@ -16,7 +16,7 @@ from train import DATA_PATH, setGlobalSeed, splitSequences
 TARGET_RUN_DIR: str = "runs/run_20261120_153323"
 CHECKPOINT_NAME: str = "checkpoint_best.pt" # ou checkpoint_last.pt
 NUM_GENERATED: int = 500                    # Nombre de séquences générées par type (500 demandé)
-TIME_LIMIT_MILP: float = 2.0                # Temps limite en secondes pour chaque déconvolution HiGHS
+TIME_LIMIT_MILP: float = 20.0               # Budget HiGHS par séquence (20 s: +7 pts d'identité vs 2 s)
 DRY_RUN: bool = False                       # Passer à True pour un test rapide (ex: 5 séquences par type)
 
 def executeAnalysis(
@@ -102,7 +102,7 @@ def executeAnalysis(
         testLoader=testLoader,
         runDir=runDir,
         device=DEVICE,
-        naturalFastaPath=DATA_PATH,
+        referenceSeqs=trainSeqs,
         numGenerated=nGen,
         timeLimit=timeLimit,
     )

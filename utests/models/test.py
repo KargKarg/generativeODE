@@ -4,11 +4,11 @@ import torch
 import torch.nn as nn
 from genode import SEED, setSeed
 
-def testModelOutput(model: nn.Module, batchSize: int = 4, seqLen: int = 90, hiddenDim: int = 64) -> torch.Tensor:
+def checkModelOutput(model: nn.Module, batchSize: int = 4, seqLen: int = 90, hiddenDim: int = 64) -> torch.Tensor:
     """Valide que le modèle projette une séquence batchée (B, L, 20) vers un état latent (B, H).
 
     >>> encoder = nn.Sequential(nn.AdaptiveAvgPool1d(1), nn.Flatten(), nn.Linear(20, 64))
-    >>> out = testModelOutput(lambda x: encoder(x.transpose(1, 2)))
+    >>> out = checkModelOutput(lambda x: encoder(x.transpose(1, 2)))
     """
     setSeed(SEED)
     inputTensor: torch.Tensor = torch.randn(batchSize, seqLen, 20) # Tenseur d'entrée (B, L, 20)
@@ -19,11 +19,11 @@ def testModelOutput(model: nn.Module, batchSize: int = 4, seqLen: int = 90, hidd
     assert outputTensor.shape[1] == hiddenDim, f"Dimension cachée incohérente: attendu {hiddenDim}, obtenu {outputTensor.shape[1]}" # Dimension latente H
     return outputTensor
 
-def testSingleSequenceOutput(model: nn.Module, seqLen: int = 90) -> torch.Tensor:
+def checkSingleSequenceOutput(model: nn.Module, seqLen: int = 90) -> torch.Tensor:
     """Valide qu'une séquence individuelle (L, 20) sans dimension batch renvoie un tenseur (1, L, 20).
 
     >>> dummyModel = lambda x: (x.unsqueeze(0) if x.ndim == 2 else x)
-    >>> out = testSingleSequenceOutput(dummyModel)
+    >>> out = checkSingleSequenceOutput(dummyModel)
     """
     setSeed(SEED)
     inputTensor: torch.Tensor = torch.randn(seqLen, 20) # Tenseur 2D non-batché (L, 20)
@@ -33,7 +33,7 @@ def testSingleSequenceOutput(model: nn.Module, seqLen: int = 90) -> torch.Tensor
     assert outputTensor.shape == (1, seqLen, 20), f"Shape attendue (1, {seqLen}, 20), obtenu {tuple(outputTensor.shape)}" # Format (1, L, 20)
     return outputTensor
 
-def testPropertyHeadOutput(
+def checkPropertyHeadOutput(
     head: nn.Module,
     batchSize: int = 4,
     hiddenDim: int = 64,
@@ -42,7 +42,7 @@ def testPropertyHeadOutput(
     """Valide les projections d'état latent batché (B, H) -> (B, P) et isolé (H,) -> (1, P).
 
     >>> dummyLinear = nn.Linear(64, 6)
-    >>> outB, outS = testPropertyHeadOutput(lambda x: dummyLinear(x.unsqueeze(0) if x.ndim == 1 else x))
+    >>> outB, outS = checkPropertyHeadOutput(lambda x: dummyLinear(x.unsqueeze(0) if x.ndim == 1 else x))
     """
     setSeed(SEED)
     # Test batché: (B, H) -> (B, P)
@@ -59,7 +59,7 @@ def testPropertyHeadOutput(
 
     return outBatched, outSingle
 
-def testMlpOdeOutput(
+def checkMlpOdeOutput(
     ode: nn.Module,
     batchSize: int = 4,
     numProps: int = 6,
@@ -69,7 +69,7 @@ def testMlpOdeOutput(
     """Valide l'intégration temporelle continue de propriétés (B, D) vers (B, 150, D) conditionnée par (B, P).
 
     >>> dummyOde = lambda eff, y: torch.zeros(eff.shape[0] if eff.ndim==2 else 1, 150, y.shape[-1])
-    >>> outB, outS = testMlpOdeOutput(dummyOde)
+    >>> outB, outS = checkMlpOdeOutput(dummyOde)
     """
     setSeed(SEED)
     # Test batché: (B, P) et (B, D) -> (B, 150, D)
@@ -100,7 +100,7 @@ class TestModels(unittest.TestCase):
             nn.Flatten(),
             nn.Linear(20, 64),
         )
-        out: torch.Tensor = testModelOutput(lambda x: dummyEncoder(x.transpose(1, 2)), batchSize=4, seqLen=90, hiddenDim=64)
+        out: torch.Tensor = checkModelOutput(lambda x: dummyEncoder(x.transpose(1, 2)), batchSize=4, seqLen=90, hiddenDim=64)
         assert out.shape == (4, 64), "Sortie attendue de forme (4, 64)" # Vérification de la shape finale
 
     def testSingleSequenceShape(self) -> None:
@@ -110,13 +110,13 @@ class TestModels(unittest.TestCase):
                 return x.unsqueeze(0) if x.ndim == 2 else x # Auto-batching (L, 20) -> (1, L, 20)
 
         seqModel: DummySequenceModel = DummySequenceModel()
-        out: torch.Tensor = testSingleSequenceOutput(seqModel, seqLen=90)
+        out: torch.Tensor = checkSingleSequenceOutput(seqModel, seqLen=90)
         assert out.shape == (1, 90, 20), "Sortie attendue de forme (1, 90, 20)" # Vérification shape (1, L, 20)
 
     def testGruUnidirectional(self) -> None:
         from genode import GruEncoder
         encoder: GruEncoder = GruEncoder(inputDim=20, embedDim=32, hiddenDim=64, bidirectional=False)
-        outBatched: torch.Tensor = testModelOutput(encoder, batchSize=4, seqLen=90, hiddenDim=64)
+        outBatched: torch.Tensor = checkModelOutput(encoder, batchSize=4, seqLen=90, hiddenDim=64)
         assert outBatched.shape == (4, 64), "Sortie attendue (4, 64)" # Vérification shape (B, H)
         outSingle: torch.Tensor = encoder(torch.randn(90, 20))
         assert outSingle.shape == (1, 64), "Sortie non-batchée attendue (1, 64)" # Vérification shape (1, H)
@@ -124,7 +124,7 @@ class TestModels(unittest.TestCase):
     def testGruBidirectional(self) -> None:
         from genode import GruEncoder
         encoder: GruEncoder = GruEncoder(inputDim=20, embedDim=32, hiddenDim=64, bidirectional=True)
-        outBatched: torch.Tensor = testModelOutput(encoder, batchSize=4, seqLen=90, hiddenDim=128)
+        outBatched: torch.Tensor = checkModelOutput(encoder, batchSize=4, seqLen=90, hiddenDim=128)
         assert outBatched.shape == (4, 128), "Sortie attendue (4, 128) soit 2*H" # Vérification shape (B, 2*H)
         outSingle: torch.Tensor = encoder(torch.randn(90, 20))
         assert outSingle.shape == (1, 128), "Sortie non-batchée attendue (1, 128)" # Vérification shape (1, 2*H)
@@ -150,7 +150,7 @@ class TestModels(unittest.TestCase):
     def testPropertyHead(self) -> None:
         from genode import PropertyHead
         head: PropertyHead = PropertyHead(hiddenDim=64, numProps=6)
-        outBatched, outSingle = testPropertyHeadOutput(head, batchSize=4, hiddenDim=64, numProps=6)
+        outBatched, outSingle = checkPropertyHeadOutput(head, batchSize=4, hiddenDim=64, numProps=6)
         assert outBatched.shape == (4, 6), "Sortie attendue (4, 6) pour (B, H) -> (B, P)" # Validation (B, P)
         assert outSingle.shape == (1, 6), "Sortie attendue (1, 6) pour (H,) -> (1, P)" # Validation (1, P)
 
@@ -166,7 +166,7 @@ class TestModels(unittest.TestCase):
     def testParameterDecoder(self) -> None:
         from genode import ContextEncoder
         encoder: ContextEncoder = ContextEncoder(inputDim=64, contextDim=128, numLayers=2)
-        outBatched, outSingle = testPropertyHeadOutput(encoder, batchSize=4, hiddenDim=64, numProps=128)
+        outBatched, outSingle = checkPropertyHeadOutput(encoder, batchSize=4, hiddenDim=64, numProps=128)
         assert outBatched.shape == (4, 128), "Sortie attendue (4, 128) via ContextEncoder" # Validation (B, C)
         assert outSingle.shape == (1, 128), "Sortie non-batchée attendue (1, 128)" # Validation (1, C)
         outBatched.sum().backward() # Vérification rétro-propagation des gradients
@@ -175,7 +175,7 @@ class TestModels(unittest.TestCase):
     def testMlpOde(self) -> None:
         from genode import MlpOde
         ode: MlpOde = MlpOde(contextDim=6, propDim=6, hiddenDim=64, numSteps=150)
-        outBatched, outSingle = testMlpOdeOutput(ode, batchSize=4, numProps=6, propDim=6, numSteps=150)
+        outBatched, outSingle = checkMlpOdeOutput(ode, batchSize=4, numProps=6, propDim=6, numSteps=150)
         assert outBatched.shape == (4, 150, 6), "Sortie attendue (4, 150, 6) pour MlpOde" # Validation (B, 150, D)
         assert outSingle.shape == (1, 150, 6), "Sortie non-batchée attendue (1, 150, 6)" # Validation (1, 150, D)
         outBatched.sum().backward() # Rétro-propagation à travers RK4
